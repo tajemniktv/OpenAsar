@@ -220,3 +220,71 @@ test('CORS repair preserves a mod filter, cancellation, and other sessions', () 
   defaultSession.webRequest.onHeadersReceived(null);
   assert.deepEqual(calls.at(-1), [null]);
 });
+
+test('renderer diagnostics retains timings and safe identifiers and drops raw content', () => {
+  const { decodeRendererEvent } = require('../src/utils/diagnostics');
+  const result = decodeRendererEvent({
+    type: 'renderer-frame', durationMs: 680, at: 1234, view: '/channels/private',
+    blockingMs: 600, postLayoutStartMs: 500, scriptMs: 160, inputText: 'discard-me',
+    scripts: [
+      { owner: 'discord-webpack', id: '123456', offset: 74, entryPoint: 'event-listener', durationMs: 116, sourceURL: 'https://external.invalid/private' },
+      { owner: 'external', id: 'private', entryPoint: 'private', durationMs: 21 },
+      { owner: 'discord', id: 'abcdef1234', durationMs: 20, offset: -1 }
+    ]
+  });
+  assert.equal(result.view, 'unknown');
+  assert.equal(result.dominantWork, 'style-layout-or-render');
+  assert.equal(result.scripts[0].id, '123456');
+  assert.equal(result.scripts[0].offset, 74);
+  assert.equal(result.scripts[1].id, undefined);
+  assert.equal(result.scripts[1].entryPoint, 'unknown');
+  assert.equal(result.scripts[2].offset, undefined);
+  assert.doesNotMatch(JSON.stringify(result), /private|discard-me/);
+
+  const input = decodeRendererEvent({ type: 'renderer-input', durationMs: 280, at: 1234, input: 'keyboard', inputDelayMs: 200, processingMs: 50, presentationMs: 30 });
+  assert.equal(input.dominantDelay, 'input-queue');
+  assert.equal(decodeRendererEvent({ type: 'renderer-frame', at: 1234, durationMs: 79 }), null);
+  assert.equal(decodeRendererEvent({ type: 'renderer-resource', at: 1234, durationMs: 800 }), null);
+});
+
+test('renderer recorder captures buffered entries, caps each batch and discards request paths', () => {
+  const receive = new Map();
+  const timers = [];
+  const reports = [];
+  class Observer {
+    static supportedEntryTypes = ['long-animation-frame', 'event', 'resource'];
+    constructor(callback) { this.callback = callback; }
+    observe(options) {
+      assert.equal(options.buffered, true);
+      receive.set(options.type, entries => this.callback({ getEntries: () => entries }));
+    }
+  }
+  load('utils/rendererDiagnostics.js', {}, {
+    URL, PerformanceObserver: Observer, performance: { timeOrigin: 10000 },
+    location: { pathname: '/channels/private' }, document: { getElementById: () => null },
+    setTimeout(callback) { timers.push(callback); return timers.length; }, clearTimeout() {},
+    window: { addEventListener() {}, DiscordNative: { ipc: { send(_name, batch) { reports.push(batch.openAsarDiagnostics); } } } }
+  });
+  receive.get('long-animation-frame')(Array.from({ length: 8 }, (_, i) => ({
+    startTime: 300 + i * 100, duration: 80 + i * 20, renderStart: 340 + i * 100, styleAndLayoutStart: 350 + i * 100,
+    blockingDuration: 44, firstUIEventTimestamp: 250,
+    scripts: [{ sourceURL: 'file:///VencordRenderer', sourceCharPosition: 222, duration: 70, forcedStyleAndLayoutDuration: 30 }]
+  })));
+  receive.get('event')([{ name: 'keyup', startTime: 300, processingStart: 450, processingEnd: 470, interactionId: 19, duration: 200 }]);
+  receive.get('resource')([{
+    name: 'https://discord.com/api/v9/channels/private/messages?token=private', startTime: 400, duration: 1500,
+    requestStart: 450, responseStart: 1750, responseEnd: 1900
+  }]);
+  assert.equal(timers.length, 1);
+  timers[0]();
+  const batch = reports[0];
+  assert.equal(batch.omitted, 4);
+  assert.equal(batch.events.length, 6);
+  assert.equal(batch.events[0].durationMs, 220);
+  assert.equal(batch.events[0].scripts[0].owner, 'equicord-vencord');
+  assert.equal(batch.events[0].scripts[0].offset, 222);
+  assert.equal(batch.events[4].inputDelayMs, 150);
+  assert.equal(batch.events[5].resource, 'discord-api');
+  assert.equal(batch.events[5].responseWaitMs, 1300);
+  assert.doesNotMatch(JSON.stringify(batch), /token|private|keyup/);
+});

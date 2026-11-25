@@ -25,8 +25,12 @@ const splash = require('./splash');
 const updater = require('./updater/updater');
 const moduleUpdater = require('./updater/moduleUpdater');
 const autoStart = require('./autoStart');
-const watchDiagnostics = oaConfig.performanceDiagnostics === true
-  ? require('./utils/diagnostics')(app, ipcMain, require('./paths').getUserData()) : null;
+const diagnostics = oaConfig.performanceDiagnostics === true
+  ? require('./utils/diagnostics')(app, ipcMain, require('./paths').getUserData(), {
+    openAsar: oaVersion, discord: buildInfo.version, electron: process.versions.electron, chromium: process.versions.chrome,
+    platform: process.platform, arch: process.arch
+  }) : null;
+const measure = (operation, work) => diagnostics ? diagnostics.measure(operation, work) : work();
 
 const formatOaVersion = () => {
   if (/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(oaVersion)) return oaVersion;
@@ -39,6 +43,7 @@ const formatOaVersion = () => {
 
 let desktopCore;
 const startCore = () => {
+  diagnostics?.mark('core-start');
   // Discord requests picker previews with window icons. Capture itself uses the chosen source ID.
   if (oaConfig.limitCaptureThumbnails === true) require('./utils/desktopCapture')(desktopCapturer);
 
@@ -57,10 +62,12 @@ const startCore = () => {
     .replaceAll('<version>', JSON.stringify(formatOaVersion()))
     .replaceAll('<notrack>', oaConfig.noTrack !== false)
     .replaceAll('<themesync>', oaConfig.themeSync !== false);
+  const rendererScript = diagnostics ? injected + '\n//# sourceURL=openasar://main-window.js' : injected;
+  const customScript = diagnostics && oaConfig.js ? oaConfig.js + '\n//# sourceURL=openasar://custom-js.js' : oaConfig.js;
 
   app.on('browser-window-created', (e, bw) => { // Main window injection
     if (!bw.resizable) return;
-    watchDiagnostics?.(bw.webContents);
+    diagnostics?.watch(bw.webContents);
     if (oaConfig.settingsShortcut === true) {
       bw.webContents.on('before-input-event', (event, input) => {
         const modifier = process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta;
@@ -72,13 +79,13 @@ const startCore = () => {
 
     bw.webContents.on('dom-ready', () => {
       splash.pageReady(); // Override Core's pageReady with our own on dom-ready to show main window earlier
-      bw.webContents.executeJavaScript(injected).catch(e => log('Window', 'Failed to initialize OpenAsar', e));
+      bw.webContents.executeJavaScript(rendererScript).catch(e => log('Window', 'Failed to initialize OpenAsar', e));
       if (oaConfig.css) bw.webContents.insertCSS(oaConfig.css).catch(e => log('Window', 'Failed to apply custom CSS', e));
-      if (oaConfig.js) bw.webContents.executeJavaScript(oaConfig.js).catch(e => log('Window', 'Failed to apply custom JavaScript', e));
+      if (customScript) bw.webContents.executeJavaScript(customScript).catch(e => log('Window', 'Failed to apply custom JavaScript', e));
     });
   });
 
-  desktopCore = require('discord_desktop_core');
+  desktopCore = measure('require-desktop-core', () => require('discord_desktop_core'));
 
   const desktopTTI = new Proxy({}, {
     get: (target, prop) => {
@@ -89,7 +96,7 @@ const startCore = () => {
     }
   });
 
-  desktopCore.startup({
+  measure('desktop-core-startup', () => desktopCore.startup({
     splashScreen: splash,
     moduleUpdater,
     buildInfo,
@@ -128,10 +135,11 @@ const startCore = () => {
         return target[prop];
       }
     })
-  });
+  }));
 };
 
 const startUpdate = () => {
+  diagnostics?.mark('app-ready');
   const urls = [
     oaConfig.noTrack !== false ? 'https://*/api/*/science' : '',
     oaConfig.noTrack !== false ? 'https://*/api/*/metrics' : '',
@@ -141,7 +149,8 @@ const startUpdate = () => {
   if (urls.length > 0) session.defaultSession.webRequest.onBeforeRequest({ urls }, (e, cb) => cb({ cancel: true }));
 
   const startMin = process.argv?.includes?.('--start-minimized');
-  if (Constants.USE_NEW_UPDATER && updater.tryInitUpdater(buildInfo, Constants.NEW_UPDATE_ENDPOINT, Constants.USE_RUST_BSPATCH)) {
+  if (Constants.USE_NEW_UPDATER && measure('native-updater-init', () => updater.tryInitUpdater(buildInfo, Constants.NEW_UPDATE_ENDPOINT, Constants.USE_RUST_BSPATCH))) {
+    diagnostics?.mark('updater-ready', { mode: 'native' });
     const inst = updater.getUpdater();
 
     inst.on('host-updated', () => autoStart.update(() => {}));
@@ -152,7 +161,8 @@ const startUpdate = () => {
     require('./firstRun').do();
   } else {
     try {
-      moduleUpdater.init(Constants.UPDATE_ENDPOINT, buildInfo);
+      measure('legacy-updater-init', () => moduleUpdater.init(Constants.UPDATE_ENDPOINT, buildInfo));
+      diagnostics?.mark('updater-ready', { mode: 'legacy' });
     } catch (e) {
       log('Modules', 'Failed to init module updater', e);
     }
@@ -168,6 +178,7 @@ const startUpdate = () => {
     done = true;
 
     desktopCore.setMainWindowVisible(!startMin);
+    diagnostics?.mark(startMin ? 'main-window-minimized' : 'main-window-shown');
 
     setTimeout(() => { // Try to update our asar
       const config = require('./config');
@@ -183,6 +194,7 @@ const startUpdate = () => {
     }, 3000);
   });
 
+  diagnostics?.mark('splash-start');
   splash.initSplash(startMin);
 };
 
