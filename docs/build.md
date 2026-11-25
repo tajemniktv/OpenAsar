@@ -6,13 +6,13 @@ For local builds, use `scripts/pack.js`, which follows the same flow without mod
 
 ## Requirements
 
-- `node`
-- `asar`
+- Node.js 22.12 or later
+- npm
 
-Example install for the same `asar` version used by CI:
+Install the same locked build dependencies used by CI:
 
 ```bash
-npm i -g asar@3.2.0
+npm ci
 ```
 
 ## Build With Normal Auto-Update Behavior

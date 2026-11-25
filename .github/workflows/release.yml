@@ -119,7 +119,7 @@ jobs:
       env:
         VERSION: ${{ steps.version.outputs.version }}
       run: |
-        npm i -g asar@3.2.0
+        npm ci
         node scripts/pack.js \
           --update-repo "$GITHUB_REPOSITORY" \
           --version "$VERSION" \

@@ -59,7 +59,6 @@ function Get-UpdateRepo {
 
 function Invoke-Pack([string[]] $Arguments) {
   Assert-Command 'node'
-  Assert-Command 'asar'
 
   Push-Location $RepoRoot
   try {

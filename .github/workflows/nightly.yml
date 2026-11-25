@@ -5,6 +5,8 @@ on:
     branches: [ main ]
     paths:
     - 'src/**'
+    - 'package.json'
+    - 'package-lock.json'
     - 'scripts/pack.js'
     - 'scripts/downloadWin.js'
     - 'scripts/setupLinuxDistroTest.sh'
@@ -14,6 +16,8 @@ on:
     branches: [ main ]
     paths:
     - 'src/**'
+    - 'package.json'
+    - 'package-lock.json'
     - 'scripts/pack.js'
     - 'scripts/downloadWin.js'
     - 'scripts/setupLinuxDistroTest.sh'
@@ -83,7 +87,7 @@ jobs:
       env:
         VERSION: ${{ steps.version.outputs.version }}
       run: |
-        npm i -g asar@3.2.0
+        npm ci
         node scripts/pack.js \
           --update-repo "$GITHUB_REPOSITORY" \
           --update-channel rolling-nightly \

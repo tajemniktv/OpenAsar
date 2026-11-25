@@ -1,6 +1,7 @@
 const { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } = require('fs');
 const { join, resolve } = require('path');
-const { spawnSync, execSync } = require('child_process');
+const { spawnSync } = require('child_process');
+const { createPackage } = require('@electron/asar');
 
 const root = resolve(__dirname, '..');
 const tmpRoot = join(root, 'tmp', 'pack-build');
@@ -129,29 +130,15 @@ mkdirSync(resolve(output, '..'), { recursive: true });
 
 const source = join(tmpRoot, 'src');
 
-try {
-    if (process.platform === 'win32') {
-        execSync(`asar pack "${source}" "${output}"`, {
-            cwd: root,
-            stdio: 'inherit'
-        });
-    } else {
-        const asar = spawnSync('asar', ['pack', source, output], {
-            cwd: root,
-            stdio: 'inherit'
-        });
-
-        if (asar.error) throw asar.error;
-        if (asar.status !== 0) process.exit(asar.status ?? 1);
-    }
-} catch (error) {
-    console.error('Failed to run asar:', error);
-    process.exit(1);
-}
-
-if (!existsSync(output)) {
+createPackage(source, output).then(() => {
+  if (!existsSync(output)) {
     console.error(`asar completed without producing ${output}`);
-    process.exit(1);
-}
+    process.exitCode = 1;
+    return;
+  }
 
-if (process.stdout.isTTY) console.log(output);
+  if (process.stdout.isTTY) console.log(output);
+}).catch(error => {
+  console.error('Failed to create asar:', error);
+  process.exitCode = 1;
+});

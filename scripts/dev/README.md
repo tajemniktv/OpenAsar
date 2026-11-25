@@ -2,6 +2,8 @@
 
 The shared Rider run configurations under `.run/` call `openasar-dev.ps1` through PowerShell 7 (`pwsh.exe`). Rider's bundled Shell Scripts plugin should discover them automatically after the branch is checked out.
 
+Install the build dependencies with `npm ci` from the repository root before running a build task.
+
 ## Configurations
 
 - **OpenAsar | Build Local** builds `tmp/app.asar` with auto-update disabled and a `dev-<sha>` version.
