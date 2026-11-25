@@ -89,14 +89,7 @@ const stripCode = code => code
   .replaceAll('~', ' ')
   .replaceAll('? ?', '??');
 
-const fixHtml = code => code
-  .replaceAll(' loop', '~loop')
-  .replaceAll(' autoplay', '~autoplay')
-  .replaceAll(' src', '~src')
-  .replaceAll(' id', '~id');
-
 const stripJs = path => writeFileSync(path, stripCode(readFileSync(path, 'utf8')));
-const stripHtml = path => writeFileSync(path, stripCode(fixHtml(readFileSync(path, 'utf8'))));
 const stripJson = path => {
   const data = JSON.parse(readFileSync(path, 'utf8'));
   if (data.description) delete data.description;
@@ -109,7 +102,6 @@ const stripTree = dirPath => readdirSync(dirPath, { withFileTypes: true }).forEa
   if (entry.isDirectory()) return stripTree(path);
   if (entry.name.endsWith('.js')) return stripJs(path);
   if (entry.name.endsWith('.json')) return stripJson(path);
-  if (entry.name.endsWith('.html')) return stripHtml(path);
 });
 
 rmSync(tmpRoot, { recursive: true, force: true });

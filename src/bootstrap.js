@@ -1,4 +1,4 @@
-const { app, session } = require('electron');
+const { app, session, desktopCapturer } = require('electron');
 const { readFileSync } = require('fs');
 const { join } = require('path');
 
@@ -37,6 +37,9 @@ const formatOaVersion = () => {
 
 let desktopCore;
 const startCore = () => {
+  // Discord requests picker previews with window icons. Capture itself uses the chosen source ID.
+  if (oaConfig.limitCaptureThumbnails === true) require('./utils/desktopCapture')(desktopCapturer);
+
   if (oaConfig.js || oaConfig.css) session.defaultSession.webRequest.onHeadersReceived((d, cb) => {
     delete d.responseHeaders['content-security-policy'];
     cb(d);

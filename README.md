@@ -25,3 +25,5 @@ See [docs/build.md](docs/build.md) for local build instructions, including local
 ## Config
 
 You can configure OpenAsar by clicking the "OpenAsar..." version info in the bottom of your settings sidebar, which will open the config window.
+
+The splash and settings windows load from the app archive. In settings, you can opt in to smaller Go Live picker previews. This caps thumbnail resolution at 480 × 270 without changing the resolution of the stream.

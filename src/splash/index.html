@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>Discord</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <div id="spinner" aria-hidden="true"></div>
+  <p id="status" role="status">Starting Discord…</p>
+  <progress id="progress" aria-label="Update progress" max="100" hidden></progress>
+  <div id="manual" hidden>
+    <p id="version"></p>
+    <button id="quit" type="button">Quit to update</button>
+    <button id="skip" type="button">Continue</button>
+  </div>
+</body>
+</html>

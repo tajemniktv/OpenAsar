@@ -3,7 +3,7 @@ const { app, ipcMain } = require('electron');
 const moduleUpdater = require("../updater/moduleUpdater");
 const updater = require("../updater/updater");
 
-let launched, win;
+let launched, win, latestState;
 
 
 exports.initSplash = (startMin) => {
@@ -52,17 +52,22 @@ const launchMain = () => {
 };
 
 const sendState = (status, s = {}) => {
+  latestState = { status, ...s };
   try {
-    win.webContents.send('state', { status, ...s });
+    win?.webContents.send('state', latestState);
   } catch { }
 };
 
 
 const launchSplash = (startMin) => {
-  win = require('../utils/win')({
+  const splash = win = require('../utils/win')({
+    show: false,
     width: 300,
     height: process.platform === 'darwin' ? 300 : 350
   }, 'splash');
+  splash.webContents.once('did-finish-load', () => {
+    if (latestState) splash.webContents.send('state', latestState);
+  });
 
   if (process.platform !== 'darwin') win.on('closed', () => !launched && app.quit());
 

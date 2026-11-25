@@ -63,12 +63,13 @@ exports.init = (endpoint, { releaseChannel, version }) => {
 
   Module.globalPaths.push(basePath);
 
-  // Purge pending
-  try {
-    fs.rmSync(downloadPath, { recursive: true, force: true });
-    mkdir(downloadPath);
-  } catch (e) {
-    log('Modules', 'Failed to init pending directory', e);
+  if (!skipModule) {
+    try {
+      fs.rmSync(downloadPath, { recursive: true, force: true });
+      mkdir(downloadPath);
+    } catch (e) {
+      log('Modules', 'Failed to init pending directory', e);
+    }
   }
 
   try {
@@ -137,6 +138,15 @@ const checkModules = async () => {
 };
 
 const downloadModule = async (name, ver) => {
+  // An explicit install may still run when automatic checks are disabled.
+  if (skipModule) try {
+    mkdir(downloadPath);
+  } catch (e) {
+    log('Modules', 'Failed to init pending directory', e);
+    events.emit('installed-module', { name, succeeded: false });
+    return false;
+  }
+
   downloading.total++;
 
   const path = join(downloadPath, name + '-' + ver + '.zip');

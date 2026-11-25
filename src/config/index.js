@@ -10,8 +10,41 @@ const restart = () => {
 };
 
 let win;
+const fromConfig = event => win && !win.isDestroyed() && event.sender === win.webContents;
+
+ipcMain.on('cs', (event, config) => {
+  if (!fromConfig(event)) return;
+  if (typeof config === 'string') {
+    global.oaVersion = config + '-';
+    require('../asarUpdate')().then(restart);
+    return;
+  }
+
+  settings.set('openasar', config);
+  settings.save();
+});
+
+ipcMain.on('cg', event => {
+  if (fromConfig(event)) event.returnValue = settings.get('openasar', {});
+});
+
+ipcMain.on('cr', event => {
+  if (!fromConfig(event)) return;
+  settings.save();
+  restart();
+});
+
+ipcMain.on('of', event => {
+  if (fromConfig(event)) shell.openPath(require('../paths').getUserData() + '/settings.json');
+});
+
 exports.open = () => {
   if (win && !win.isDestroyed()) return win.show();
+
+  const config = settings.get('openasar', {});
+  config.setup = true;
+  settings.set('openasar', config);
+  settings.save();
 
   win = require('../utils/win')({
     width: 500,
@@ -20,35 +53,5 @@ exports.open = () => {
 
   win.on('closed', () => {
     win = null;
-  });
-
-  let config = settings.get('openasar', {});
-  config.setup = true;
-  settings.set('openasar', config);
-  settings.save();
-
-  ipcMain.on('cs', (e, c) => {
-    if (typeof c === 'string') {
-      global.oaVersion = c + '-';
-      require('../asarUpdate')().then(restart);
-      return;
-    }
-
-    config = c;
-    settings.set('openasar', config);
-    settings.save();
-  });
-
-  ipcMain.on('cg', e => {
-    e.returnValue = config;
-  });
-
-  ipcMain.on('cr', () => {
-    settings.save();
-    restart();
-  });
-
-  ipcMain.on('of', () => {
-    shell.openPath(require('../paths').getUserData() + '/settings.json');
   });
 };

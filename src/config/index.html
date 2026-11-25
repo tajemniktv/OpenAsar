@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>OpenAsar Settings</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>OpenAsar Settings</h1>
+    <button id="close" type="button" aria-label="Close settings">×</button>
+  </header>
+  <nav aria-label="Settings sections">
+    <button id="settings-tab" type="button" aria-pressed="true" aria-controls="settings">General</button>
+    <button id="theming-tab" type="button" aria-pressed="false" aria-controls="theming">Theming</button>
+  </nav>
+  <main>
+    <section id="settings" aria-label="General settings">
+      <label>
+        <span>Focus<small>Choose how OpenAsar tunes Discord.</small></span>
+        <select id="cmdPreset">
+          <option value="perf">Performance</option>
+          <option value="battery">Battery life</option>
+          <option value="balanced">Balanced</option>
+        </select>
+      </label>
+      <label>
+        <span>No Track<small>Disable Discord telemetry and crash reporting.</small></span>
+        <input id="noTrack" type="checkbox" checked>
+      </label>
+      <label>
+        <span>Disable Typing<small>Hide your typing indicator from others.</small></span>
+        <input id="noTyping" type="checkbox">
+      </label>
+      <label>
+        <span>Splash Theming<small>Use your Discord theme on the splash screen.</small></span>
+        <input id="themeSync" type="checkbox" checked>
+      </label>
+      <label>
+        <span>Quickstart<small>Start before update checks finish. Experimental.</small></span>
+        <input id="quickstart" type="checkbox">
+      </label>
+      <label>
+        <span>Multi Instance<small>Allow multiple Discord instances. Experimental.</small></span>
+        <input id="multiInstance" type="checkbox">
+      </label>
+      <label>
+        <span>Smaller Go Live previews<small>Limit picker thumbnails to 480 × 270. Experimental.</small></span>
+        <input id="limitCaptureThumbnails" type="checkbox">
+      </label>
+    </section>
+    <section id="theming" hidden>
+      <label for="css">Custom CSS</label>
+      <textarea id="css" spellcheck="false" aria-describedby="css-hint"></textarea>
+      <small id="css-hint">Restart Discord to apply your changes.</small>
+    </section>
+  </main>
+  <footer><button id="restart" type="button">Restart Discord</button></footer>
+</body>
+</html>
