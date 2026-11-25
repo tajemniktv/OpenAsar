@@ -86,14 +86,6 @@ setInterval(() => {
   advanced.insertAdjacentElement('afterend', oaSetting);
 }, 800);
 
-const injCSS = x => {
-  const el = document.createElement('style');
-  el.appendChild(document.createTextNode(x));
-  document.body.appendChild(el);
-};
-
-injCSS(`<css>`);
-
 // Define global for any mods which want to know / etc
 openasar = {};
 

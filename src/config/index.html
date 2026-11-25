@@ -16,6 +16,7 @@
   <nav aria-label="Settings sections">
     <button id="settings-tab" type="button" aria-pressed="true" aria-controls="settings">General</button>
     <button id="theming-tab" type="button" aria-pressed="false" aria-controls="theming">Theming</button>
+    <button id="advanced-tab" type="button" aria-pressed="false" aria-controls="advanced">Advanced</button>
   </nav>
   <main>
     <section id="settings" aria-label="General settings">
@@ -56,6 +57,29 @@
       <label for="css">Custom CSS</label>
       <textarea id="css" spellcheck="false" aria-describedby="css-hint"></textarea>
       <small id="css-hint">Restart Discord to apply your changes.</small>
+    </section>
+    <section id="advanced" aria-label="Advanced settings" hidden>
+      <label>
+        <span>Settings shortcut<small>Open OpenAsar settings with Ctrl+Shift+O or Cmd+Shift+O on Mac.</small></span>
+        <input id="settingsShortcut" type="checkbox">
+      </label>
+      <label>
+        <span>Record freezes locally<small>Log slow frames, main-process stalls, and GPU exits.</small></span>
+        <input id="performanceDiagnostics" type="checkbox">
+      </label>
+      <label>
+        <span>Cache compiled JavaScript<small>Experimental. May speed up repeat launches.</small></span>
+        <input id="compileCache" type="checkbox">
+      </label>
+      <label>
+        <span>Keep Discord’s content security policy<small>May block external assets used by themes or scripts.</small></span>
+        <input id="preserveContentSecurityPolicy" type="checkbox">
+      </label>
+      <label>
+        <span>Repair duplicate CORS headers<small>Collapse identical allowed origins in response headers.</small></span>
+        <input id="deduplicateCorsHeaders" type="checkbox">
+      </label>
+      <small>Restart Discord to apply changes.</small>
     </section>
   </main>
   <footer><button id="restart" type="button">Restart Discord</button></footer>

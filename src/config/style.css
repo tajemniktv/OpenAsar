@@ -46,7 +46,7 @@ nav button { background: transparent; border-radius: 5px 5px 0 0; }
 nav button[aria-pressed="true"] { border-bottom-color: #a8b2ff; }
 
 main { padding-inline: 20px; }
-#settings > label {
+#settings > label, #advanced > label {
   display: flex;
   align-items: center;
   justify-content: space-between;

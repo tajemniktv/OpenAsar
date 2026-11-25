@@ -137,3 +137,61 @@ test('thumbnail cap scales picker previews and leaves other requests alone', () 
   const portrait = desktopCapturer.getSources({ ...picker, thumbnailSize: { width: 600, height: 1200 } });
   assert.deepEqual(portrait.options.thumbnailSize, { width: 135, height: 270 });
 });
+
+test('saving OpenAsar settings merges pending edits with external writes and retries atomically', () => {
+  const profile = 'profile';
+  let disk = '{"openasar":{"css":"old","noTrack":true},"other":"old"}';
+  let staged;
+  let failRename = true;
+  const { getSettings } = load('appSettings.js', {
+    fs: {
+      readFileSync: () => disk,
+      writeFileSync(path, value) { assert.equal(path, join(profile, 'settings.json.1.tmp')); staged = value; },
+      renameSync() { if (failRename) throw new Error('File locked'); disk = staged; },
+      unlinkSync() { staged = null; }
+    },
+    './paths': { getUserData: () => profile }
+  }, { process: { pid: 1 } });
+  const settings = getSettings();
+  settings.set('openasar', { ...settings.get('openasar'), css: 'new' });
+  disk = '{"openasar":{"css":"old","noTrack":false},"other":"external"}';
+  assert.equal(settings.save(), false);
+  assert.equal(JSON.parse(disk).openasar.css, 'old');
+  failRename = false;
+  assert.equal(settings.save(), true);
+  assert.deepEqual(JSON.parse(disk), { openasar: {css: 'new', noTrack: false}, other: 'external' });
+  assert.equal(settings.get('openasar').noTrack, false);
+});
+
+test('CORS repair collapses only duplicate concrete matching origins', () => {
+  const { normalize } = require('../src/utils/deduplicateCorsHeaders');
+  const origin = 'https://example.test';
+  const input = { 'Access-Control-Allow-Origin': [origin], 'access-control-allow-origin': [origin + ', ' + origin], 'X-Other': ['value'] };
+  assert.deepEqual(normalize(input), { 'Access-Control-Allow-Origin': [origin], 'X-Other': ['value'] });
+  assert.equal(input['access-control-allow-origin'].length, 1);
+  for (const values of [[origin], [origin, 'https://other.test'], ['*', '*'], ['null', 'null'], [origin, ''], [origin, null]]) {
+    assert.equal(normalize({ 'Access-Control-Allow-Origin': values }), null);
+  }
+});
+
+test('CORS repair preserves a mod filter, cancellation, and other sessions', () => {
+  const { install } = require('../src/utils/deduplicateCorsHeaders');
+  const app = new EventEmitter();
+  app.isReady = () => true;
+  const calls = [];
+  const session = () => ({ webRequest: { onHeadersReceived(...args) { calls.push(args); } } });
+  const defaultSession = session();
+  const authSession = session();
+  install(app, { defaultSession });
+  app.emit('session-created', authSession);
+  const filter = { urls: ['https://example.test/*'] };
+  const blocked = (_details, done) => done({ cancel: true });
+  authSession.webRequest.onHeadersReceived(filter, blocked);
+  assert.equal(calls.at(-1)[1], blocked);
+  defaultSession.webRequest.onHeadersReceived(filter, blocked);
+  const [registeredFilter, listener] = calls.at(-1);
+  assert.equal(registeredFilter, filter);
+  listener({ responseHeaders: {} }, result => assert.deepEqual(result, { cancel: true }));
+  defaultSession.webRequest.onHeadersReceived(null);
+  assert.deepEqual(calls.at(-1), [null]);
+});

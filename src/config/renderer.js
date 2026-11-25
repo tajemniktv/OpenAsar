@@ -1,10 +1,10 @@
 const config = Native.get();
 
-for (const input of document.querySelectorAll('#settings input')) {
+for (const input of document.querySelectorAll('main input[type="checkbox"]')) {
   input.checked = config[input.id] ?? input.checked;
   input.addEventListener('change', () => {
     config[input.id] = input.checked;
-    Native.set(config);
+    Native.set({ [input.id]: input.checked });
   });
 }
 
@@ -13,34 +13,36 @@ preset.value = config.cmdPreset ?? 'perf';
 if (!preset.value) preset.value = 'balanced';
 preset.addEventListener('change', () => {
   config.cmdPreset = preset.value;
-  Native.set(config);
+  Native.set({ cmdPreset: preset.value });
 });
 
 const settingsTab = document.getElementById('settings-tab');
 const themingTab = document.getElementById('theming-tab');
+const advancedTab = document.getElementById('advanced-tab');
 const general = document.getElementById('settings');
 const theming = document.getElementById('theming');
+const advanced = document.getElementById('advanced');
 const css = document.getElementById('css');
 css.value = config.css ?? '';
 
 const saveCss = () => {
   if (css.value === (config.css ?? '')) return;
   config.css = css.value;
-  Native.set(config);
+  Native.set({ css: config.css });
 };
 
-const showTheming = show => {
-  if (!show) saveCss();
-  general.hidden = show;
-  theming.hidden = !show;
-  settingsTab.setAttribute('aria-pressed', String(!show));
-  themingTab.setAttribute('aria-pressed', String(show));
+const showSection = selected => {
+  if (selected !== theming) saveCss();
+  for (const [button, panel] of [[settingsTab, general], [themingTab, theming], [advancedTab, advanced]]) {
+    panel.hidden = panel !== selected;
+    button.setAttribute('aria-pressed', String(!panel.hidden));
+  }
 };
 
 let clicks = 0;
 let firstClick = 0;
 settingsTab.addEventListener('click', () => {
-  showTheming(false);
+  showSection(general);
   if (Date.now() - firstClick > 5000) {
     clicks = 0;
     firstClick = Date.now();
@@ -48,7 +50,8 @@ settingsTab.addEventListener('click', () => {
   if (++clicks === 10 && confirm('Opt in to skunkworks builds?')) Native.set('skunkworks');
 });
 
-themingTab.addEventListener('click', () => showTheming(true));
+themingTab.addEventListener('click', () => showSection(theming));
+advancedTab.addEventListener('click', () => showSection(advanced));
 css.addEventListener('change', saveCss);
 window.addEventListener('beforeunload', saveCss);
 document.getElementById('close').addEventListener('click', () => window.close());

@@ -26,6 +26,16 @@ require('./cmdSwitches')();
 
 // Force u2QuickLoad (pre-"minified" ish)
 const M = require('module'); // Module
+if (oaConfig.compileCache === true) try {
+  const result = M.enableCompileCache?.(join(paths.getUserData(), 'openasar-compile-cache'));
+  if (result?.message) log('Init', 'Compile cache', result.message);
+} catch (e) { log('Init', 'Compile cache unavailable', e.message); }
+
+if (oaConfig.deduplicateCorsHeaders === true) {
+  const { app, session } = require('electron');
+  require('./utils/deduplicateCorsHeaders').install(app, session);
+}
+
 const b = join(paths.getExeDir(), 'modules'); // Base dir
 if (process.platform === 'win32') try {
   for (const m of require('fs').readdirSync(b)) M.globalPaths.unshift(join(b, m)); // For each module dir, add to globalPaths

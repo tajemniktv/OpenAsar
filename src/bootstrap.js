@@ -1,4 +1,4 @@
-const { app, session, desktopCapturer } = require('electron');
+const { app, session, desktopCapturer, ipcMain } = require('electron');
 const { readFileSync } = require('fs');
 const { join } = require('path');
 
@@ -25,6 +25,8 @@ const splash = require('./splash');
 const updater = require('./updater/updater');
 const moduleUpdater = require('./updater/moduleUpdater');
 const autoStart = require('./autoStart');
+const watchDiagnostics = oaConfig.performanceDiagnostics === true
+  ? require('./utils/diagnostics')(app, ipcMain, require('./paths').getUserData()) : null;
 
 const formatOaVersion = () => {
   if (/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(oaVersion)) return oaVersion;
@@ -40,23 +42,39 @@ const startCore = () => {
   // Discord requests picker previews with window icons. Capture itself uses the chosen source ID.
   if (oaConfig.limitCaptureThumbnails === true) require('./utils/desktopCapture')(desktopCapturer);
 
-  if (oaConfig.js || oaConfig.css) session.defaultSession.webRequest.onHeadersReceived((d, cb) => {
-    delete d.responseHeaders['content-security-policy'];
-    cb(d);
-  });
+  if (!oaConfig.preserveContentSecurityPolicy && (oaConfig.js || oaConfig.css)) {
+    session.defaultSession.webRequest.onHeadersReceived({ urls: ['https://discord.com/*', 'https://*.discord.com/*'] }, (d, cb) => {
+      if (d.resourceType !== 'mainFrame' && d.resourceType !== 'subFrame') return cb({});
+      const responseHeaders = { ...d.responseHeaders };
+      for (const key of Object.keys(responseHeaders)) {
+        if (key.toLowerCase() === 'content-security-policy') delete responseHeaders[key];
+      }
+      cb({ responseHeaders });
+    });
+  }
+
+  const injected = readFileSync(join(__dirname, 'mainWindow.js'), 'utf8')
+    .replaceAll('<version>', JSON.stringify(formatOaVersion()))
+    .replaceAll('<notrack>', oaConfig.noTrack !== false)
+    .replaceAll('<domopt>', oaConfig.domOptimizer !== false);
 
   app.on('browser-window-created', (e, bw) => { // Main window injection
+    if (!bw.resizable) return;
+    watchDiagnostics?.(bw.webContents);
+    if (oaConfig.settingsShortcut === true) {
+      bw.webContents.on('before-input-event', (event, input) => {
+        const modifier = process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta;
+        if (input.type !== 'keyDown' || !modifier || input.alt || !input.shift || input.code !== 'KeyO') return;
+        event.preventDefault();
+        if (!input.isAutoRepeat) require('./config').open();
+      });
+    }
+
     bw.webContents.on('dom-ready', () => {
-      if (!bw.resizable) return; // Main window only
       splash.pageReady(); // Override Core's pageReady with our own on dom-ready to show main window earlier
-
-      bw.webContents.executeJavaScript(readFileSync(join(__dirname, 'mainWindow.js'), 'utf8')
-        .replaceAll('<version>', JSON.stringify(formatOaVersion()))
-        .replaceAll('<notrack>', oaConfig.noTrack !== false)
-        .replaceAll('<domopt>', oaConfig.domOptimizer !== false)
-        .replace('<css>', (oaConfig.css ?? '').replaceAll('\\', '\\\\').replaceAll('`', '\\`')));
-
-      if (oaConfig.js) bw.webContents.executeJavaScript(oaConfig.js);
+      bw.webContents.executeJavaScript(injected).catch(e => log('Window', 'Failed to initialize OpenAsar', e));
+      if (oaConfig.css) bw.webContents.insertCSS(oaConfig.css).catch(e => log('Window', 'Failed to apply custom CSS', e));
+      if (oaConfig.js) bw.webContents.executeJavaScript(oaConfig.js).catch(e => log('Window', 'Failed to apply custom JavaScript', e));
     });
   });
 

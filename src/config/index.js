@@ -20,7 +20,7 @@ ipcMain.on('cs', (event, config) => {
     return;
   }
 
-  settings.set('openasar', config);
+  settings.set('openasar', { ...settings.get('openasar', {}), ...config });
   settings.save();
 });
 
@@ -39,7 +39,11 @@ ipcMain.on('of', event => {
 });
 
 exports.open = () => {
-  if (win && !win.isDestroyed()) return win.show();
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    return win.focus();
+  }
 
   const config = settings.get('openasar', {});
   config.setup = true;
