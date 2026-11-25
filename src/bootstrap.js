@@ -56,7 +56,7 @@ const startCore = () => {
   const injected = readFileSync(join(__dirname, 'mainWindow.js'), 'utf8')
     .replaceAll('<version>', JSON.stringify(formatOaVersion()))
     .replaceAll('<notrack>', oaConfig.noTrack !== false)
-    .replaceAll('<domopt>', oaConfig.domOptimizer !== false);
+    .replaceAll('<themesync>', oaConfig.themeSync !== false);
 
   app.on('browser-window-created', (e, bw) => { // Main window injection
     if (!bw.resizable) return;

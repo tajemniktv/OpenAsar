@@ -61,6 +61,31 @@ test('native updater records paths preloaded into the Node search list', () => {
   assert.deepEqual(nodeModule.globalPaths, [join(host, 'modules', 'discord_media-2'), searchPath]);
 });
 
+test('Discord module lookups keep parent paths bounded and see newly committed roots', () => {
+  const lowerPriority = join('global', 'node_modules');
+  const relativePaths = ['application'];
+  const parent = { paths: ['local'] };
+  const module = {
+    globalPaths: ['discord-module', lowerPriority],
+    _resolveLookupPaths(request, parent) {
+      if (request === 'node:path') return null;
+      if (request.startsWith('./')) return relativePaths;
+      return [...parent.paths, lowerPriority];
+    }
+  };
+  require('../src/utils/modulePaths')(module);
+  const originalPaths = parent.paths;
+  for (let i = 0; i < 1000; i++) {
+    assert.deepEqual(module._resolveLookupPaths('discord_voice', parent), ['local', 'discord-module', lowerPriority]);
+  }
+  assert.equal(parent.paths, originalPaths);
+  assert.deepEqual(parent.paths, ['local']);
+  assert.equal(module._resolveLookupPaths('./splash', parent), relativePaths);
+  assert.equal(module._resolveLookupPaths('node:path', parent), null);
+  module.globalPaths.unshift('updated-module');
+  assert.deepEqual(module._resolveLookupPaths('discord_voice', parent), ['local', 'updated-module', 'discord-module', lowerPriority]);
+});
+
 function legacyUpdater(skipModule, readOnly = false) {
   const pending = join('profile', 'modules', 'pending');
   const actions = [];

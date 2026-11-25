@@ -1,111 +1,149 @@
-if ('<notrack>' === 'true') { // Disable sentry
-  try {
-    window.__SENTRY__.hub.getClient().getOptions().enabled = false;
+(() => {
+  const initialized = Symbol.for('openasar.rendererInitialized');
+  if (window[initialized]) return;
+  window[initialized] = true;
+  window.openasar ??= {};
 
-    Object.keys(console).forEach(x => console[x] = console[x].__sentry_original__ ?? console[x]);
-  } catch { }
-}
+  if ('<notrack>' === 'true') { // Disable sentry
+    try {
+      window.__SENTRY__.hub.getClient().getOptions().enabled = false;
 
-let lastBgPrimary = '';
-const themesync = async () => {
-  const getVar = (name, el = document.body) => el && (getComputedStyle(el).getPropertyValue(name) || getVar(name, el.parentElement))?.trim();
+      Object.keys(console).forEach(x => console[x] = console[x].__sentry_original__ ?? console[x]);
+    } catch { }
+  }
 
-  const bgPrimary = getVar('--background-primary');
-  if (!bgPrimary || bgPrimary === '#36393f' || bgPrimary === '#fff' || bgPrimary === lastBgPrimary) return; // Default primary bg or same as last
-  lastBgPrimary = bgPrimary;
+  const whenIdle = (callback, timeout) => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(callback, { timeout });
+    else setTimeout(callback, 0);
+  };
 
-  const vars = [ '--background-primary', '--background-secondary', '--brand-experiment', '--header-primary', '--text-muted' ];
+  if ('<themesync>' === 'true') {
+    const themeVariables = ['--background-primary', '--background-secondary', '--brand-experiment', '--header-primary', '--text-muted'];
+    let lastTheme, themePending = false;
+    const syncTheme = async () => {
+      const cache = window.DiscordNative?.userDataCache;
+      if (document.hidden || !document.body || !cache) return;
 
-  let cached = await DiscordNative.userDataCache.getCached() || {};
+      const body = getComputedStyle(document.body);
+      let root;
+      const getVariable = name => body.getPropertyValue(name).trim() ||
+        (root ??= getComputedStyle(document.documentElement)).getPropertyValue(name).trim();
+      const primary = getVariable('--background-primary');
+      if (!primary || primary === '#36393f' || primary === '#fff') return;
 
-  const value = `body { ${vars.reduce((acc, x) => acc += `${x}: ${getVar(x)}; `, '')} }`;
-  const pastValue = cached['openasarSplashCSS'];
-  cached['openasarSplashCSS'] = value;
+      const declarations = themeVariables.map(name => [name, name === '--background-primary' ? primary : getVariable(name)]);
+      const value = 'body { ' + declarations.filter(([, value]) => value).map(([name, value]) => name + ': ' + value + ';').join(' ') + ' }';
+      if (value === lastTheme) return;
 
-  if (value !== pastValue) DiscordNative.userDataCache.cacheUserData(JSON.stringify(cached));
-};
+      const cached = await cache.getCached() || {};
+      if (value !== cached.openasarSplashCSS) await cache.cacheUserData(JSON.stringify({ ...cached, openasarSplashCSS: value }));
+      lastTheme = value;
+    };
 
-// Settings injection
-setInterval(() => {
+    const queueTheme = () => {
+      if (themePending || document.hidden) return;
+      themePending = true;
+      whenIdle(() => syncTheme().catch(() => {}).finally(() => { themePending = false; }), 2000);
+    };
+    queueTheme();
+    setInterval(queueTheme, 10000);
+    document.addEventListener('visibilitychange', queueTheme);
+  }
+
   const openSettings = () => DiscordNative.ipc.send('DISCORD_UPDATED_QUOTES', 'o');
+  const injectVersion = () => {
+    if (document.getElementById('openasar-ver')) return;
+    const versionInfo =
+      document.querySelector('.bd-version-info > div:nth-child(2)') ??
+      document.querySelector('.bd-version-info') ??
+      document.querySelector('[class*="sidebar"] [class*="compactInfo"]') ??
+      [...document.querySelectorAll('[class*="sidebar"] [class*="info"] [class*="line"]')].find(x => x.textContent?.startsWith('Host '));
 
-  const versionInfo =
-    document.querySelector('.bd-version-info > div:nth-child(2)') ??
-    document.querySelector('.bd-version-info') ??
-    document.querySelector('[class*="sidebar"] [class*="compactInfo"]') ??
-    [...document.querySelectorAll('[class*="sidebar"] [class*="info"] [class*="line"]')].find(x => x.textContent?.startsWith('Host '));
+    if (versionInfo) {
+      const oaVersionInfo = versionInfo.cloneNode(true);
+      const oaVersion = oaVersionInfo.children?.[0] ?? oaVersionInfo;
+      oaVersion.id = 'openasar-ver';
+      oaVersion.textContent = 'OpenAsar ' + <version>;
+      oaVersion.style.cursor = 'pointer';
+      oaVersion.onclick = openSettings;
 
-  if (versionInfo && !document.getElementById('openasar-ver')) {
-    const oaVersionInfo = versionInfo.cloneNode(true);
-    const oaVersion = oaVersionInfo.children?.[0] ?? oaVersionInfo;
-    oaVersion.id = 'openasar-ver';
-    oaVersion.textContent = 'OpenAsar ' + <version>;
-    oaVersion.style.cursor = 'pointer';
-    oaVersion.onclick = openSettings;
+      if (oaVersionInfo !== oaVersion) {
+        oaVersionInfo.textContent = '';
+        oaVersionInfo.appendChild(oaVersion);
+      }
 
-    if (oaVersionInfo !== oaVersion) {
-      oaVersionInfo.textContent = '';
-      oaVersionInfo.appendChild(oaVersion);
+      const versionTarget = versionInfo.parentElement?.parentElement?.lastElementChild;
+      if (versionTarget) versionTarget.insertAdjacentElement('beforebegin', oaVersionInfo);
+      else versionInfo.insertAdjacentElement('afterend', oaVersionInfo);
     }
 
-    const versionTarget = versionInfo.parentElement?.parentElement?.lastElementChild;
-    if (versionTarget) versionTarget.insertAdjacentElement('beforebegin', oaVersionInfo);
-    else versionInfo.insertAdjacentElement('afterend', oaVersionInfo);
-  }
+  };
 
-  if (document.getElementById('openasar-item')) return;
-  const sidebar = document.querySelector('[data-list-id="settings-sidebar"]') ?? document.querySelector('[class*="sidebar"] [class*="nav"]');
-  const appSection = sidebar && (
-    sidebar.querySelector('ul[aria-label="App Settings"]') ??
-    [...sidebar.querySelectorAll('ul, [class*="section"]')].find(x => x.getAttribute?.('aria-label') === 'App Settings') ??
-    [...sidebar.querySelectorAll('ul, [class*="section"]')].find(section => [...section.querySelectorAll('h1, h2, h3, [data-text-variant]')].some(x => x.textContent?.trim() === 'App Settings'))
-  );
-  let advanced = document.querySelector('[data-list-item-id="settings-sidebar___advanced_sidebar_item"]');
-  if (appSection) {
-    const appItems = [
-      ...appSection.querySelectorAll('[role="listitem"]'),
-      ...appSection.querySelectorAll('[data-list-item-id^="settings-sidebar___"]')
-    ];
+  const injectSettings = () => {
+    injectVersion();
+    if (document.getElementById('openasar-item')) return;
+    const sidebar = document.querySelector('[data-list-id="settings-sidebar"]') ?? document.querySelector('[class*="sidebar"] [class*="nav"]');
+    const sections = sidebar ? [...sidebar.querySelectorAll('ul, [class*="section"]')] : [];
+    const appSection = sidebar?.querySelector('ul[aria-label="App Settings"]') ??
+      sections.find(section => section.getAttribute('aria-label') === 'App Settings') ??
+      sections.find(section => [...section.querySelectorAll('h1, h2, h3, [data-text-variant]')].some(x => x.textContent?.trim() === 'App Settings'));
+    let advanced = document.querySelector('[data-list-item-id="settings-sidebar___advanced_sidebar_item"]');
+    if (appSection) {
+      const items = appSection.querySelectorAll('[data-list-item-id^="settings-sidebar___"]');
+      const listItems = items.length ? items : appSection.querySelectorAll('[role="listitem"]');
+      advanced = listItems[listItems.length - 1] ?? advanced;
+    }
+    if (!advanced) advanced = document.querySelector('[class*="sidebar"] [class*="nav"] > [class*="section"]:nth-child(3) > :last-child');
+    if (!advanced && sidebar) advanced = [...sidebar.querySelectorAll('[class*="item"]')].find(x => x.textContent === 'Advanced');
+    if (!advanced) return;
 
-    advanced = appItems[appItems.length - 1] ?? advanced;
-  }
-  if (!advanced) advanced = document.querySelector('[class*="sidebar"] [class*="nav"] > [class*="section"]:nth-child(3) > :last-child');
-  if (!advanced) advanced = [...document.querySelectorAll('[class*="item"]')].find(x => x.textContent === 'Advanced');
-  if (!advanced) return;
+    const oaSetting = advanced.cloneNode(true);
+    const settingText = oaSetting.querySelector('[class*="text"], [data-text-variant], [class*="label"]');
+    if (settingText) settingText.textContent = 'OpenAsar';
+    else oaSetting.textContent = 'OpenAsar';
+    oaSetting.id = 'openasar-item';
+    oaSetting.onclick = openSettings;
 
-  const oaSetting = advanced.cloneNode(true);
-  const settingText = oaSetting.querySelector('[class*="text"], [data-text-variant], [class*="label"]');
-  if (settingText) settingText.textContent = 'OpenAsar';
-  else oaSetting.textContent = 'OpenAsar';
-  oaSetting.id = 'openasar-item';
-  oaSetting.onclick = openSettings;
+    const icon = oaSetting.querySelector('svg');
+    if (icon) icon.innerHTML = '<path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M4.911 6.762c-.89.37-2.092.522-3.516-.184-.412-.202-.334-.832.108-.94.665-.161 1.482-.397 2.158-.697q.064-.277.173-.616c.784-2.463 3.891-2.463 4.91-.909.271.42.442.893.535 1.367.225 1.088.078 2.23-.365 3.255-.691 1.608-.893 3.162-.598 4.21a.35.35 0 0 0 .528.194c1.173-.776 5.073-2.827 8.972 1.072 0 0 1.468 1.655 4.218 1.523.528-.023.862.428.84.955-.275 6.534-11.023 6.2-14.38 5.29-2.951-.799-4.73-2.757-4.668-6.766.023-1.367.575-2.648 1.375-3.76h.008c1.432-1.987.283-3.444-.298-3.994m1.65-2.958a.777.777 0 1 0 0 1.554.777.777 0 0 0 0-1.554"></path>';
 
-  const icon = oaSetting.querySelector('svg');
-  if (icon) icon.innerHTML = '<path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M4.911 6.762c-.89.37-2.092.522-3.516-.184-.412-.202-.334-.832.108-.94.665-.161 1.482-.397 2.158-.697q.064-.277.173-.616c.784-2.463 3.891-2.463 4.91-.909.271.42.442.893.535 1.367.225 1.088.078 2.23-.365 3.255-.691 1.608-.893 3.162-.598 4.21a.35.35 0 0 0 .528.194c1.173-.776 5.073-2.827 8.972 1.072 0 0 1.468 1.655 4.218 1.523.528-.023.862.428.84.955-.275 6.534-11.023 6.2-14.38 5.29-2.951-.799-4.73-2.757-4.668-6.766.023-1.367.575-2.648 1.375-3.76h.008c1.432-1.987.283-3.444-.298-3.994m1.65-2.958a.777.777 0 1 0 0 1.554.777.777 0 0 0 0-1.554"></path>';
+    advanced.insertAdjacentElement('afterend', oaSetting);
+  };
 
-  advanced.insertAdjacentElement('afterend', oaSetting);
-}, 800);
+  const settingsMarkers = '[data-list-id="settings-sidebar"], [data-list-item-id^="settings-sidebar___"], [data-settings-sidebar-item], .bd-version-info, [class*="compactInfo"]';
+  const isInsideSettings = node => node.nodeType === 1 && node.closest(settingsMarkers);
+  const containsSettings = node => node.nodeType === 1 &&
+    (node.matches(settingsMarkers) || (node.childElementCount > 0 && node.querySelector(settingsMarkers)));
+  const hasSettingsLinks = () => document.getElementById('openasar-ver') && document.getElementById('openasar-item');
+  let settingsPending = false;
+  const queueSettings = () => {
+    if (settingsPending || document.hidden || hasSettingsLinks()) return;
+    settingsPending = true;
+    whenIdle(() => {
+      settingsPending = false;
+      if (!document.hidden) injectSettings();
+    }, 750);
+  };
 
-// Define global for any mods which want to know / etc
-openasar = {};
+  const settingsObserver = new MutationObserver(changes => {
+    if (settingsPending || document.hidden || hasSettingsLinks()) return;
+    for (const change of changes) {
+      if (isInsideSettings(change.target) || Array.from(change.addedNodes).some(containsSettings)) {
+        queueSettings();
+        break;
+      }
+    }
+  });
+  settingsObserver.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['data-list-id', 'data-list-item-id', 'data-settings-sidebar-item']
+  });
 
-// Try init themesync
-setInterval(() => {
-  try {
-    themesync();
-  } catch (e) { }
-}, 10000);
-themesync();
-
-// DOM Optimizer - https://github.com/GooseMod/OpenAsar/wiki/DOM-Optimizer
-const optimize = orig => function(...args) {
-  if (typeof args[0].className === 'string' && (args[0].className.indexOf('activity') !== -1))
-    return setTimeout(() => orig.apply(this, args), 100);
-
-  return orig.apply(this, args);
-};
-
-if ('<domopt>' === 'true') {
-  Element.prototype.removeChild = optimize(Element.prototype.removeChild);
-  // Element.prototype.appendChild = optimize(Element.prototype.appendChild);
-}
+  const checkSettings = () => {
+    if (!document.hidden && document.querySelector(settingsMarkers)) queueSettings();
+  };
+  checkSettings();
+  document.addEventListener('visibilitychange', checkSettings);
+})();
