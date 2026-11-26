@@ -43,7 +43,7 @@ const safeLocation = frame => {
 
 function summarizeProfile(profile, clock) {
   if (!Number.isFinite(profile?.startTime) || !Number.isFinite(profile.endTime) || profile.endTime < profile.startTime ||
-    !Array.isArray(profile.nodes) || profile.nodes.length > 16000 || !Array.isArray(profile.samples) || profile.samples.length > 1800 ||
+    !Array.isArray(profile.nodes) || profile.nodes.length > 16000 || !Array.isArray(profile.samples) || profile.samples.length > 16000 ||
     !Array.isArray(profile.timeDeltas) || profile.samples.length !== profile.timeDeltas.length) return [];
 
   const nodes = new Map(profile.nodes.map(node => [node.id, node]));
@@ -66,33 +66,44 @@ function summarizeProfile(profile, clock) {
   };
 
   const buckets = new Map();
-  let elapsed = 0;
+  const bucketUs = bucketMs * 1000;
+  const durationUs = profile.endTime - profile.startTime;
+  let elapsedUs = 0;
   for (const [index, id] of profile.samples.entries()) {
     const delta = profile.timeDeltas[index];
     if (!Number.isFinite(delta) || delta < 0) continue;
-    elapsed += delta;
+    elapsedUs += delta;
+    if (elapsedUs > durationUs) break;
     const location = locationFor(id);
-    if (!location) continue;
-    const start = Math.floor(elapsed / (bucketMs * 1000)) * bucketMs;
-    let bucket = buckets.get(start);
-    if (!bucket) {
-      bucket = { start, samples: 0, stacks: new Map() };
-      buckets.set(start, bucket);
-    }
+    if (!location || delta === 0) continue;
+    // Chromium can sample faster than requested. A long gap only represents one sample's worth of work.
     const key = JSON.stringify(location);
-    const slice = bucket.stacks.get(key) ?? { ...location, samples: 0 };
-    slice.samples++;
-    bucket.samples++;
-    bucket.stacks.set(key, slice);
+    for (let fromUs = elapsedUs - Math.min(delta, intervalMs * 1000); fromUs < elapsedUs;) {
+      const start = Math.floor(fromUs / bucketUs) * bucketMs;
+      const untilUs = Math.min(elapsedUs, (start + bucketMs) * 1000);
+      const weightUs = untilUs - fromUs;
+      let bucket = buckets.get(start);
+      if (!bucket) {
+        bucket = { start, samples: 0, busyUs: 0, stacks: new Map() };
+        buckets.set(start, bucket);
+      }
+      const stack = bucket.stacks.get(key) ?? { location, samples: 0, busyUs: 0 };
+      stack.samples++;
+      stack.busyUs += weightUs;
+      bucket.samples++;
+      bucket.busyUs += weightUs;
+      bucket.stacks.set(key, stack);
+      fromUs = untilUs;
+    }
   }
 
-  return [...buckets.values()].filter(bucket => bucket.samples >= 5)
-    .sort((a, b) => b.samples - a.samples).slice(0, 3)
+  return [...buckets.values()].filter(bucket => bucket.busyUs >= 100000)
+    .sort((a, b) => b.busyUs - a.busyUs).slice(0, 3)
     .map(bucket => ({
       at: Math.round(clock.start + bucket.start), durationMs: bucketMs, sampleCount: bucket.samples,
-      samplingIntervalMs: intervalMs, clock: clock.kind,
-      stacks: [...bucket.stacks.values()].sort((a, b) => b.samples - a.samples).slice(0, 6)
-        .map(stack => ({ ...stack, durationMs: stack.samples * intervalMs }))
+      sampledBusyMs: Math.floor(bucket.busyUs / 1000), samplingIntervalMs: intervalMs, clock: clock.kind,
+      stacks: [...bucket.stacks.values()].sort((a, b) => b.busyUs - a.busyUs).slice(0, 6)
+        .map(stack => ({ ...stack.location, samples: stack.samples, durationMs: Math.floor(stack.busyUs / 1000) }))
     }));
 }
 

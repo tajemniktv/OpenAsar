@@ -20,12 +20,32 @@ test('CPU samples report bounded public locations without retaining raw URLs or 
   assert.equal(sample.at, 1700000000000);
   assert.equal(sample.durationMs, 250);
   assert.equal(sample.sampleCount, 9);
+  assert.equal(sample.sampledBusyMs, 180);
   assert.equal(sample.samplingIntervalMs, 20);
   assert.equal(sample.stacks[0].sampledAncestor, true);
   assert.equal(sample.stacks[0].id, '240406.9249439b2436496b');
   assert.equal(sample.stacks[0].column, 24);
   assert.equal(sample.stacks[1].sampledAncestor, undefined);
   assert.doesNotMatch(JSON.stringify(sample), /https|fixture-query|discard-function|opaque-function/);
+});
+
+test('CPU timing uses observed sample deltas across bucket edges and bounds isolated gaps', () => {
+  const profile = {
+    startTime: 0,
+    endTime: 900000,
+    nodes: [
+      { id: 1, callFrame: { functionName: '(idle)' } },
+      { id: 2, callFrame: { functionName: '(program)' } },
+      { id: 3, callFrame: { functionName: '(garbage collector)' } }
+    ],
+    samples: [...Array(240).fill(2), 3, ...Array(245).fill(2), 2, 1],
+    timeDeltas: [...Array(240).fill(1000), 20000, ...Array(245).fill(1000), 350000, 20000]
+  };
+  const buckets = watch.summarizeProfile(profile, { start: 1700000000000, kind: 'synchronized' });
+  assert.deepEqual(buckets.map(bucket => [bucket.at, bucket.sampledBusyMs]), [[1700000000000, 250], [1700000000250, 250]]);
+  assert.ok(buckets.every(bucket => bucket.sampleCount > 200));
+  assert.deepEqual(buckets.map(bucket => bucket.stacks.find(stack => stack.owner === 'runtime-gc').durationMs), [10, 10]);
+  assert.ok(buckets.every(bucket => bucket.stacks.reduce((sum, stack) => sum + stack.durationMs, 0) === 250));
 });
 
 test('renderer CPU profiling leaves existing debugger sessions alone and resumes after DevTools closes', async () => {

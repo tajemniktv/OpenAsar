@@ -341,7 +341,7 @@ module.exports = (app, ipcMain, userData, client) => {
       .sort((a, b) => b.durationMs - a.durationMs)[0];
     record('renderer-cpu', {
       process: 'renderer', window: window.id, role: window.role, ...location, stacks,
-      durationMs, sampleCount, samplingIntervalMs: ms(sample.samplingIntervalMs),
+      durationMs, sampleCount, sampledBusyMs: ms(sample.sampledBusyMs), samplingIntervalMs: ms(sample.samplingIntervalMs),
       clock: pick(sample.clock, ['synchronized', 'estimated']), relatedFrameSeq: related?.seq
     }, started + at);
   };
