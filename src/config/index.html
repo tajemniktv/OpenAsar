@@ -73,8 +73,12 @@
       </div>
       <p id="diagnostics-status" role="status" hidden></p>
       <label>
-        <span>Cache compiled JavaScript<small>Experimental. May speed up repeat launches.</small></span>
+        <span>Cache compiled JavaScript<small>Experimental. Reuse compiled desktop code on repeat launches.</small></span>
         <input id="compileCache" type="checkbox">
+      </label>
+      <label>
+        <span>Keep Discord’s renderer code cache<small>Experimental. Reuse compiled page scripts on repeat launches.</small></span>
+        <input id="retainRendererCodeCache" type="checkbox">
       </label>
       <label>
         <span>Keep Discord’s content security policy<small>May block external assets used by themes or scripts.</small></span>

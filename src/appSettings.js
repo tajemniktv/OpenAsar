@@ -33,6 +33,8 @@ class Settings { // Heavily based on original for compat, but simplified and twe
   }
 
   get(k, d) {
+    // Discord reads this flag before clearing its Chromium JavaScript cache at startup.
+    if (k === 'DESKTOP_TTI_REMOVE_V8_CACHE_CLEAR' && this.store.openasar?.retainRendererCodeCache === true) return true;
     return this.store[k] ?? d;
   }
 

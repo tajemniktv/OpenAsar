@@ -28,7 +28,7 @@ You can configure OpenAsar by clicking the "OpenAsar..." version info in the bot
 
 The splash and settings windows load from the app archive. In settings, you can opt in to smaller Go Live picker previews. This caps thumbnail resolution at 480 × 270 without changing the resolution of the stream.
 
-Advanced settings include a keyboard shortcut, a V8 compile cache for repeat launches, a switch to keep Discord's content security policy with custom themes, and a fix for identical duplicate CORS response headers.
+Advanced settings include a keyboard shortcut, optional code caches for repeat launches, a switch to keep Discord's content security policy with custom themes, and a fix for identical duplicate CORS response headers. **Cache compiled JavaScript** covers desktop code. **Keep Discord’s renderer code cache** lets Chromium reuse compiled page scripts on builds that support Discord's startup cache setting.
 
 **Record freezes locally** keeps a rolling report and journal across up to eight Discord sessions. Use **Open latest report** or **Open history** in Advanced settings. The latest summary is `openasar-diagnostics.json` in the Discord profile. Session reports and bounded journals are under `openasar-diagnostics-history`.
 
