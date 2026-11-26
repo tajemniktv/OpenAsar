@@ -21,6 +21,71 @@ function load(file, dependencies, globals) {
   return module.exports;
 }
 
+async function desktopStartup({ savedEndpoint, environmentEndpoint } = {}) {
+  const app = new EventEmitter();
+  Object.assign(app, {
+    setVersion() {}, setAppUserModelId() {}, requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve()
+  });
+  const splash = { events: new EventEmitter(), ready: 0,
+    initSplash() { this.events.emit('APP_SHOULD_LAUNCH'); }, pageReady() { this.ready++; }
+  };
+  const coreGlobals = {};
+  load('bootstrap.js', {
+    electron: { app },
+    fs: { readFileSync: () => '' },
+    './utils/buildInfo': { version: '1.0.1', releaseChannel: 'stable' },
+    './Constants': {},
+    './splash': splash,
+    './updater/updater': {},
+    './updater/moduleUpdater': { init() {} },
+    './autoStart': {},
+    './appSettings': {},
+    './paths': {},
+    discord_desktop_core: { startup() {} }
+  }, {
+    __dirname: 'app', global: coreGlobals, oaVersion: '1.0.0', oaConfig: { noTrack: false },
+    settings: { get: (key, fallback) => key === 'WEBAPP_ENDPOINT' ? savedEndpoint : fallback },
+    process: { platform: 'win32', env: { DISCORD_WEBAPP_ENDPOINT: environmentEndpoint }, on() {} }
+  })();
+  await new Promise(setImmediate);
+  return {
+    splash, coreGlobals,
+    createWindow(id) {
+      const webContents = new EventEmitter();
+      webContents.executeJavaScript = async () => {};
+      app.emit('browser-window-created', {}, { id, resizable: true, webContents });
+      return url => { webContents.getURL = () => url; webContents.emit('dom-ready'); };
+    }
+  };
+}
+
+test('only the desktop-core primary web app can dismiss the splash at DOM ready', async () => {
+  const f = await desktopStartup();
+  const primary = f.createWindow(1);
+  const secondary = f.createWindow(2);
+  secondary('https://example.org/');
+  f.coreGlobals.mainWindowId = 1;
+  secondary('https://discord.com/channels/@me');
+  primary('about:blank');
+  primary('https://discord.com.example.org/');
+  assert.equal(f.splash.ready, 0);
+  primary('https://discord.com/channels/@me');
+  assert.equal(f.splash.ready, 1);
+});
+
+test('the splash keeps early web app readiness for legacy cores and custom endpoints', async () => {
+  const legacy = await desktopStartup();
+  legacy.createWindow(1)('https://discordapp.com/channels/@me');
+  assert.equal(legacy.splash.ready, 1);
+
+  const configured = await desktopStartup({ savedEndpoint: 'http://localhost:8000', environmentEndpoint: 'http://localhost:8080' });
+  const mainFrame = configured.createWindow(1);
+  mainFrame('http://localhost:8000/channels/@me');
+  assert.equal(configured.splash.ready, 0);
+  mainFrame('http://localhost:8080/channels/@me');
+  assert.equal(configured.splash.ready, 1);
+});
+
 function splashFixture(checkForUpdates, quickstart = false) {
   const timers = new Map();
   const states = [];

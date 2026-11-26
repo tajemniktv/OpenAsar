@@ -65,6 +65,15 @@ const startCore = () => {
     .replaceAll('<themesync>', oaConfig.themeSync !== false);
   const rendererScript = diagnostics ? injected + '\n//# sourceURL=openasar://main-window.js' : injected;
   const customScript = diagnostics && oaConfig.js ? oaConfig.js + '\n//# sourceURL=openasar://custom-js.js' : oaConfig.js;
+  const configuredEndpoint = process.env.DISCORD_WEBAPP_ENDPOINT ?? settings.get('WEBAPP_ENDPOINT');
+  let configuredOrigin;
+  try { configuredOrigin = new URL(configuredEndpoint).origin; } catch { }
+  const isWebappPage = url => {
+    let page;
+    try { page = new URL(url); } catch { return false; }
+    if (page.protocol !== 'https:' && page.protocol !== 'http:') return false;
+    return page.origin === configuredOrigin || /^https:\/\/(?:[a-z0-9-]+\.)?discord(?:app)?\.com$/.test(page.origin);
+  };
 
   app.on('browser-window-created', (e, bw) => { // Main window injection
     if (!bw.resizable) return;
@@ -80,7 +89,11 @@ const startCore = () => {
     }
 
     bw.webContents.on('dom-ready', () => {
-      splash.pageReady(); // Override Core's pageReady with our own on dom-ready to show main window earlier
+      // Current desktop core publishes this ID before loading the main window's first document.
+      const mainWindowId = global.mainWindowId;
+      if ((!mainWindowId || bw.id === mainWindowId) && isWebappPage(bw.webContents.getURL())) {
+        splash.pageReady(); // Show the main window before Core's load completion callback.
+      }
       bw.webContents.executeJavaScript(rendererScript).catch(e => log('Window', 'Failed to initialize OpenAsar', e));
       if (oaConfig.css) bw.webContents.insertCSS(oaConfig.css).catch(e => log('Window', 'Failed to apply custom CSS', e));
       if (customScript) bw.webContents.executeJavaScript(customScript).catch(e => log('Window', 'Failed to apply custom JavaScript', e));
