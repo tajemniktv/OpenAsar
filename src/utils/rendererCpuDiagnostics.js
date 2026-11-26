@@ -1,6 +1,10 @@
+const { performance } = require('perf_hooks');
+
 const intervalMs = 20;
 const bucketMs = 250;
 const segmentMs = 8000;
+const maxBuckets = 64;
+const nowWall = () => performance.timeOrigin + performance.now();
 const discordPage = url => /^https:\/\/(?:[a-z0-9-]+\.)?discord\.com(?:\/|$)/.test(url);
 
 const safeLocation = frame => {
@@ -36,13 +40,14 @@ const safeLocation = frame => {
     } else if (url.startsWith('chrome-extension://')) owner = 'extension';
     else if (/^https?:\/\//.test(url)) owner = 'external';
   }
-  const line = Number.isInteger(frame?.lineNumber) && frame.lineNumber >= 0 ? frame.lineNumber : undefined;
-  const column = Number.isInteger(frame?.columnNumber) && frame.columnNumber >= 0 ? frame.columnNumber : undefined;
+  const knownLocation = id || ['equicord-vencord', 'openasar', 'openasar-custom', 'openasar-diagnostics'].includes(owner);
+  const line = knownLocation && Number.isInteger(frame?.lineNumber) && frame.lineNumber >= 0 ? frame.lineNumber : undefined;
+  const column = knownLocation && Number.isInteger(frame?.columnNumber) && frame.columnNumber >= 0 ? frame.columnNumber : undefined;
   return { owner, id, sourceKind, line, column };
 };
 
 function summarizeProfile(profile, clock) {
-  if (!Number.isFinite(profile?.startTime) || !Number.isFinite(profile.endTime) || profile.endTime < profile.startTime ||
+  if (!Number.isFinite(clock?.start) || !Number.isFinite(profile?.startTime) || !Number.isFinite(profile.endTime) || profile.endTime <= profile.startTime ||
     !Array.isArray(profile.nodes) || profile.nodes.length > 16000 || !Array.isArray(profile.samples) || profile.samples.length > 16000 ||
     !Array.isArray(profile.timeDeltas) || profile.samples.length !== profile.timeDeltas.length) return [];
 
@@ -61,50 +66,61 @@ function summarizeProfile(profile, clock) {
       if (candidate && candidate.owner !== 'runtime-native' && candidate.owner !== 'unknown') location = { ...candidate, sampledAncestor: true };
       parent = parents.get(parent);
     }
-    locations.set(id, location);
-    return location;
+    const resolved = location && { location, key: JSON.stringify(location) };
+    locations.set(id, resolved);
+    return resolved;
   };
 
-  const buckets = new Map();
   const bucketUs = bucketMs * 1000;
   const durationUs = profile.endTime - profile.startTime;
+  const count = Math.min(maxBuckets, Math.ceil(durationUs / bucketUs));
+  const buckets = Array.from({ length: count }, (_, index) => ({
+    index, samples: 0, busyUs: 0, idleUs: 0, nativeUs: 0, gcUs: 0, stacks: new Map()
+  }));
   let elapsedUs = 0;
   for (const [index, id] of profile.samples.entries()) {
     const delta = profile.timeDeltas[index];
     if (!Number.isFinite(delta) || delta < 0) continue;
     elapsedUs += delta;
-    if (elapsedUs > durationUs) break;
-    const location = locationFor(id);
-    if (!location || delta === 0) continue;
+    if (elapsedUs > durationUs || elapsedUs > count * bucketUs) break;
+    if (!delta) continue;
     // Chromium can sample faster than requested. A long gap only represents one sample's worth of work.
-    const key = JSON.stringify(location);
+    const resolved = locationFor(id);
     for (let fromUs = elapsedUs - Math.min(delta, intervalMs * 1000); fromUs < elapsedUs;) {
-      const start = Math.floor(fromUs / bucketUs) * bucketMs;
-      const untilUs = Math.min(elapsedUs, (start + bucketMs) * 1000);
+      const bucket = buckets[Math.floor(fromUs / bucketUs)];
+      const untilUs = Math.min(elapsedUs, (bucket.index + 1) * bucketUs);
       const weightUs = untilUs - fromUs;
-      let bucket = buckets.get(start);
-      if (!bucket) {
-        bucket = { start, samples: 0, busyUs: 0, stacks: new Map() };
-        buckets.set(start, bucket);
+      if (!resolved) bucket.idleUs += weightUs;
+      else {
+        const { location, key } = resolved;
+        const stack = bucket.stacks.get(key) ?? { location, samples: 0, busyUs: 0 };
+        stack.samples++;
+        stack.busyUs += weightUs;
+        bucket.samples++;
+        bucket.busyUs += weightUs;
+        if (location.owner === 'runtime-native') bucket.nativeUs += weightUs;
+        if (location.owner === 'runtime-gc') bucket.gcUs += weightUs;
+        bucket.stacks.set(key, stack);
       }
-      const stack = bucket.stacks.get(key) ?? { location, samples: 0, busyUs: 0 };
-      stack.samples++;
-      stack.busyUs += weightUs;
-      bucket.samples++;
-      bucket.busyUs += weightUs;
-      bucket.stacks.set(key, stack);
       fromUs = untilUs;
     }
   }
 
-  return [...buckets.values()].filter(bucket => bucket.busyUs >= 100000)
-    .sort((a, b) => b.busyUs - a.busyUs).slice(0, 3)
-    .map(bucket => ({
-      at: Math.round(clock.start + bucket.start), durationMs: bucketMs, sampleCount: bucket.samples,
-      sampledBusyMs: Math.floor(bucket.busyUs / 1000), samplingIntervalMs: intervalMs, clock: clock.kind,
+  const background = new Set(buckets.filter(bucket => bucket.busyUs >= 100000)
+    .sort((a, b) => b.busyUs - a.busyUs).slice(0, 3));
+  return buckets.map(bucket => {
+    const startUs = bucket.index * bucketUs;
+    const windowUs = Math.min(bucketUs, durationUs - startUs);
+    return {
+      at: Math.round(clock.start + startUs / 1000), durationMs: Math.round(windowUs / 1000), sampleCount: bucket.samples,
+      background: background.has(bucket), sampledBusyMs: Math.floor(bucket.busyUs / 1000),
+      sampledIdleMs: Math.floor(bucket.idleUs / 1000), sampledNativeMs: Math.floor(bucket.nativeUs / 1000),
+      sampledGcMs: Math.floor(bucket.gcUs / 1000), unsampledMs: Math.round((windowUs - bucket.busyUs - bucket.idleUs) / 1000),
+      samplingIntervalMs: intervalMs, clock: clock.kind,
       stacks: [...bucket.stacks.values()].sort((a, b) => b.busyUs - a.busyUs).slice(0, 6)
         .map(stack => ({ ...stack.location, samples: stack.samples, durationMs: Math.floor(stack.busyUs / 1000) }))
-    }));
+    };
+  });
 }
 
 module.exports = (onSample, onState) => {
@@ -152,11 +168,13 @@ module.exports = (onSample, onState) => {
       clearTimeout(timer);
       rotating = true;
       try {
+        const stopRequestedAt = performance.now();
         const { profile } = await command('Profiler.stop');
+        const stopRoundTripMs = performance.now() - stopRequestedAt;
         if (id !== generation) return;
-        const startWall = Date.now();
+        const startWall = nowWall();
         const metrics = hasMetrics ? (await command('Performance.getMetrics').catch(() => null))?.metrics : undefined;
-        const endWall = Date.now();
+        const endWall = nowWall();
         if (id !== generation) return;
         const timestamp = metrics?.find(metric => metric.name === 'Timestamp')?.value * 1000;
         const midpoint = (startWall + endWall) / 2;
@@ -165,11 +183,14 @@ module.exports = (onSample, onState) => {
           timestamp - profileEnd >= -25 && timestamp - profileEnd < 1500;
         const clock = synchronized ? { start: midpoint - timestamp + profile.startTime / 1000, kind: 'synchronized' } :
           { start: started, kind: 'estimated' };
-        started = Date.now();
+        started = nowWall();
         await command('Profiler.start');
         if (id !== generation) return;
         schedule(id);
-        for (const sample of summarizeProfile(profile, clock)) onSample(contents, sample);
+        const summaryStartedAt = performance.now();
+        const buckets = summarizeProfile(profile, clock);
+        if (buckets.length) onSample(contents, { buckets, stopRoundTripMs, mainSummaryMs: performance.now() - summaryStartedAt });
+        else onState('renderer-cpu-segment-unavailable');
       } catch { fail(id); }
       finally { if (id === generation) rotating = false; }
     };
@@ -192,7 +213,7 @@ module.exports = (onSample, onState) => {
         if (id !== generation) return;
         hasMetrics = await command('Performance.enable').then(() => true, () => false);
         if (id !== generation) return;
-        started = Date.now();
+        started = nowWall();
         await command('Profiler.start');
         if (id !== generation) return;
         busy = false;

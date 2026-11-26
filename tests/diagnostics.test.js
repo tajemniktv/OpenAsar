@@ -10,7 +10,7 @@ const test = require('node:test');
 const { runInNewContext } = require('node:vm');
 const createJournal = require('../src/utils/diagnosticsJournal');
 const createDiagnostics = require('../src/utils/diagnostics');
-const { navigationFor, matchFrameInput } = require('../src/utils/diagnosticsCorrelation');
+const { navigationFor, matchFrameInput, matchCpuIncident, presentationFor } = require('../src/utils/diagnosticsCorrelation');
 
 const within = async predicate => {
   for (let attempt = 0; attempt < 120; attempt++) {
@@ -93,6 +93,36 @@ test('navigation and renderer input correlation follow occurrence times', () => 
   assert.equal(matchFrameInput(frame, { window: 1, document: 2, sinceStartMs: 110, durationMs: 310, processingStartSinceStartMs: 120, processingEndSinceStartMs: 300 }), 'handler-overlap');
 });
 
+test('frame presentation correlation keeps measured paint, estimated next paint, and layout intervals distinct', () => {
+  const frame = { sinceStartMs: 100, durationMs: 200, beforeRenderMs: 120, postLayoutStartMs: 50,
+    paintSinceStartMs: 300, presentedSinceStartMs: 340 };
+  const input = { sinceStartMs: 90, durationMs: 248, processingEndSinceStartMs: 200 };
+  assert.deepEqual(presentationFor(frame, input), {
+    frameOverlapMs: 100, beforeRenderOverlapMs: 20, preStyleLayoutOverlapMs: 30,
+    afterStyleLayoutStartOverlapMs: 50, frameEndToEstimatedNextPaintMs: 38, paintToMatchedPresentationMs: 40
+  });
+  assert.equal(presentationFor({ ...frame, presentedSinceStartMs: 350 }, input).paintToMatchedPresentationMs, undefined);
+  assert.equal(presentationFor(frame, { ...input, processingEndSinceStartMs: 338 }), undefined);
+  const render = createDiagnostics.decodeRendererEvent({ type: 'renderer-frame', at: 100, durationMs: 150,
+    postLayoutStartMs: 110, renderStyleMs: 12, renderLayoutMs: 42 });
+  assert.equal(render.renderOtherAfterLayoutStartMs, 56);
+  assert.equal(render.dominantWork, 'mixed-or-unattributed');
+  const legacy = createDiagnostics.decodeRendererEvent({ type: 'renderer-frame', at: 100, durationMs: 150, postLayoutStartMs: 110 });
+  assert.equal(legacy.renderLayoutMs, undefined);
+  assert.equal(legacy.renderOtherAfterLayoutStartMs, undefined);
+  assert.equal(legacy.dominantWork, 'style-layout-or-render');
+});
+
+test('CPU window selection prioritizes the dominant input stage and accounts for the full profile window', () => {
+  const candidates = [0, 250, 500, 750].map(at => ({ at, detail: { durationMs: 250, sampledBusyMs: at ? 0 : 250 } }));
+  const input = { sinceStartMs: 10, durationMs: 850, processingStartSinceStartMs: 150,
+    processingEndSinceStartMs: 480, dominantDelay: 'presentation' };
+  const { matches, profiledOverlapMs, profiledStageOverlapMs } = matchCpuIncident(candidates, input);
+  assert.deepEqual(matches.map(({ bucket, stageOverlapMs }) => [bucket.at, stageOverlapMs]), [[500, 250], [750, 110]]);
+  assert.equal(profiledOverlapMs, 850);
+  assert.equal(profiledStageOverlapMs, 380);
+});
+
 test('renderer deduplicates interactions and preserves public chunk identity without retaining request URLs', () => {
   const observe = new Map();
   const timers = [];
@@ -102,17 +132,19 @@ test('renderer deduplicates interactions and preserves public chunk identity wit
     constructor(callback) { this.callback = callback; }
     observe(options) { observe.set(options.type, entries => this.callback({ getEntries: () => entries })); }
   }
-  runInNewContext(readFileSync(join(__dirname, '../src/utils/rendererDiagnostics.js'), 'utf8'), {
+  const capabilities = runInNewContext(readFileSync(join(__dirname, '../src/utils/rendererDiagnostics.js'), 'utf8'), {
     PerformanceObserver: Observer, URL, location: { pathname: '/channels/private' },
     document: { getElementById: () => null }, performance: { timeOrigin: 10000, now: () => 250 },
     setTimeout(callback) { timers.push(callback); return timers.length; }, clearTimeout() {},
-    window: { addEventListener() {}, DiscordNative: { ipc: { send(_channel, data) { batches.push(data.openAsarDiagnostics); } } } }
+    window: { PerformanceLongAnimationFrameTiming: { prototype: { styleDuration: 0, layoutDuration: 0, paintTime: 0, presentationTime: 0 } },
+      addEventListener() {}, DiscordNative: { ipc: { send(_channel, data) { batches.push(data.openAsarDiagnostics); } } } }
   });
 
   observe.get('long-animation-frame')([{
-    startTime: 100, duration: 150, firstUIEventTimestamp: 90,
+    startTime: 100, duration: 150, firstUIEventTimestamp: 90, styleAndLayoutStart: 200,
+    styleDuration: 12, layoutDuration: 20, paintTime: 250, presentationTime: 290,
     scripts: [
-      { sourceURL: 'https://discord.com/assets/240406.9249439b2436496b.js?token=private', duration: 110 },
+      { sourceURL: 'https://discord.com/assets/240406.9249439b2436496b.js?token=private', duration: 110, forcedStyleDuration: 4, forcedLayoutDuration: 6 },
       { sourceURL: 'https://discord.com/assets/public-unhashed-file.js?x=private', duration: 10 },
       { sourceURL: 'https://discord.com/channels/private', duration: 6 }
     ]
@@ -124,9 +156,17 @@ test('renderer deduplicates interactions and preserves public chunk identity wit
   assert.equal(timers.length, 1);
   timers.shift()();
   const batch = batches[0];
+  assert.equal(capabilities.frameStyle && capabilities.frameLayout && capabilities.framePaint && capabilities.framePresentation, true);
   assert.equal(batch.deduplicatedInputs, 1);
   assert.equal(batch.documentStartedAt, 10000);
   assert.equal(batch.events[0].firstInputAt, 10090);
+  assert.equal(batch.events[0].paintAt, 10250);
+  assert.equal(batch.events[0].presentedAt, 10290);
+  assert.equal(batch.events[0].renderStyleMs, 12);
+  assert.equal(batch.events[0].renderLayoutMs, 20);
+  assert.equal(batch.events[0].scripts[0].forcedStyleRecalcMs, 4);
+  assert.equal(batch.events[0].scripts[0].forcedReflowMs, 6);
+  assert.equal(batch.events[0].scripts[1].forcedReflowMs, undefined);
   assert.equal(batch.events[0].scripts[0].id, '240406.9249439b2436496b');
   assert.match(batch.events[0].scripts[1].id, /^asset-[a-f0-9]{8}$/);
   assert.equal(batch.events[0].scripts[2].sourceKind, 'document');
@@ -161,13 +201,23 @@ test('diagnostics links delayed renderer entries to the correct navigation and C
   ipc.emit('DISCORD_UPDATED_QUOTES', { sender: contents, senderFrame: { parent: null, url: contents.getURL() } }, {
     openAsarDiagnostics: { documentStartedAt: start + 1, events: [] }
   });
-  diagnostics.recordCpu(contents, { at: start, durationMs: 220, sampleCount: 8, samplingIntervalMs: 20, clock: 'synchronized',
-    stacks: [{ owner: 'discord', id: '240406.9249439b2436496b', line: 1, column: 517830, sampledAncestor: true, durationMs: 125 }] });
+  diagnostics.recordCpu(contents, { buckets: [{ at: start, durationMs: 220, sampleCount: 4, sampledBusyMs: 65, samplingIntervalMs: 20, clock: 'synchronized',
+    stacks: [{ owner: 'discord', id: '240406.9249439b2436496b', line: 1, column: 517830, sampledAncestor: true, durationMs: 65 }] }] });
+
+  await wait(325);
+  const later = clock();
+  diagnostics.recordCpu(contents, { buckets: [{ at: later, durationMs: 220, sampleCount: 0,
+    sampledBusyMs: 0, sampledIdleMs: 150, unsampledMs: 70, samplingIntervalMs: 20, clock: 'estimated', stacks: [] }] });
+  ipc.emit('DISCORD_UPDATED_QUOTES', { sender: contents, senderFrame: { parent: null, url: contents.getURL() } }, {
+    openAsarDiagnostics: { documentStartedAt: start, events: [
+      { type: 'renderer-input', at: later, observedAt: clock(), durationMs: 160, input: 'pointer', interaction: 2, view: 'friends' }
+    ] }
+  });
 
   const latest = join(profile, 'openasar-diagnostics.json');
   const report = await within(async () => {
     const value = await fs.readFile(latest, 'utf8').then(JSON.parse, () => null);
-    return value?.counts['renderer-cpu'] && value;
+    return value?.counts['renderer-cpu'] === 2 && value;
   });
   const frame = report.events.find(event => event.type === 'renderer-frame');
   assert.equal(report.coverage.rejectedBatches, 1);
@@ -181,6 +231,16 @@ test('diagnostics links delayed renderer entries to the correct navigation and C
   assert.equal(samples.relatedFrameSeq, frame.seq);
   assert.equal(samples.stacks[0].id, '240406.9249439b2436496b');
   assert.equal(samples.stacks[0].sampledAncestor, true);
+  const cpuLinks = report.events.filter(event => event.type === 'renderer-cpu-correlation');
+  assert.equal(cpuLinks.length, 3);
+  assert.deepEqual(cpuLinks.slice(0, 2).map(event => event.windows[0].cpuSeq), [samples.seq, samples.seq]);
+  const lateInput = report.events.find(event => event.interaction === 2 && event.type === 'renderer-input');
+  const lateLink = cpuLinks.find(event => event.incidentSeq === lateInput.seq);
+  const idle = report.events.find(event => event.seq === lateLink.windows[0].cpuSeq);
+  assert.equal(idle.sampledIdleMs, 150);
+  assert.equal(idle.unsampledMs, 70);
+  assert.equal(idle.clock, 'estimated');
+  assert.equal(report.coverage.cpu.linkedIncidents, 3);
   assert.doesNotMatch(JSON.stringify(report), /previous-route|https:\/\/discord/);
   app.emit('will-quit');
 });

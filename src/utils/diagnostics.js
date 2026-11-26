@@ -2,7 +2,7 @@ const { constants, monitorEventLoopDelay, performance, PerformanceObserver } = r
 const { readFileSync } = require('fs');
 const { join } = require('path');
 const createJournal = require('./diagnosticsJournal');
-const { viewForUrl, navigationFor, matchFrameInput } = require('./diagnosticsCorrelation');
+const { viewForUrl, navigationFor, matchFrameInput, matchCpuIncident, presentationFor } = require('./diagnosticsCorrelation');
 
 const ms = value => Number.isFinite(value) ? Math.max(0, Math.min(3600000, Math.round(value))) : undefined;
 const pick = (value, allowed) => allowed.includes(value) ? value : 'unknown';
@@ -27,6 +27,7 @@ const decodeScript = source => {
     entryPoint: pick(source?.entryPoint, entryPoints), sampledAncestor: source?.sampledAncestor === true || undefined,
     durationMs: ms(source?.durationMs),
     forcedLayoutMs: ms(source?.forcedLayoutMs),
+    forcedStyleRecalcMs: ms(source?.forcedStyleRecalcMs), forcedReflowMs: ms(source?.forcedReflowMs),
     pauseMs: ms(source?.pauseMs)
   };
 };
@@ -36,11 +37,18 @@ const decodeRendererEvent = raw => {
   const base = { durationMs: ms(raw.durationMs), view: pick(raw.view, views) };
   if (raw.type === 'renderer-frame') {
     const scriptMs = ms(raw.scriptMs) ?? 0;
-    const layoutMs = ms(raw.postLayoutStartMs) ?? 0;
-    const dominantWork = layoutMs >= base.durationMs / 2 ? 'style-layout-or-render' :
+    const postLayoutStartMs = Math.min(ms(raw.postLayoutStartMs) ?? 0, base.durationMs);
+    const framePhase = value => Number.isFinite(value) && value >= 0 && value <= postLayoutStartMs + 2 ? ms(value) : undefined;
+    const renderStyleMs = framePhase(raw.renderStyleMs);
+    const renderLayoutMs = framePhase(raw.renderLayoutMs);
+    const detailedStyleLayout = renderStyleMs !== undefined && renderLayoutMs !== undefined && renderStyleMs + renderLayoutMs <= postLayoutStartMs + 2;
+    const renderOtherAfterLayoutStartMs = detailedStyleLayout ? Math.max(0, postLayoutStartMs - renderStyleMs - renderLayoutMs) : undefined;
+    const dominantWork = (renderStyleMs ?? 0) >= base.durationMs / 2 ? 'render-style' :
+      (renderLayoutMs ?? 0) >= base.durationMs / 2 ? 'render-layout' :
+      !detailedStyleLayout && postLayoutStartMs >= base.durationMs / 2 ? 'style-layout-or-render' :
       scriptMs >= base.durationMs / 2 ? 'attributed-scripts' : 'mixed-or-unattributed';
     return {
-      ...base, dominantWork, scriptMs, postLayoutStartMs: layoutMs,
+      ...base, dominantWork, scriptMs, postLayoutStartMs, renderStyleMs, renderLayoutMs, renderOtherAfterLayoutStartMs,
       blockingMs: ms(raw.blockingMs), beforeRenderMs: ms(raw.beforeRenderMs), preLayoutMs: ms(raw.preLayoutMs),
       forcedLayoutMs: ms(raw.forcedLayoutMs), hadInput: raw.hadInput === true,
       scripts: Array.isArray(raw.scripts) ? raw.scripts.slice(0, 4).map(decodeScript) : []
@@ -58,7 +66,7 @@ const decodeRendererEvent = raw => {
       ? stages.sort((a, b) => b[1] - a[1])[0][0] : 'unknown';
     return {
       ...base, input: pick(raw.input, ['keyboard', 'pointer', 'other']), inputDelayMs,
-      processingMs, presentationMs, dominantDelay
+      processingMs, presentationMs, presentationPrecisionMs: 8, dominantDelay
     };
   }
   if (raw.type === 'renderer-resource' && raw.durationMs >= 1200) {
@@ -91,6 +99,8 @@ module.exports = (app, ipcMain, userData, client) => {
   const omittedByType = {};
   const worst = {};
   const windows = new Map();
+  const cpuCoverage = { segments: 0, candidateWindows: 0, incidents: 0, linkedIncidents: 0 };
+  const cpuLinked = new WeakSet();
   let shownAt, gpu, pending, primary, writing = false, dirty = false, omitted = 0, nextWindow = 0, nextEvent = 0;
   let deduplicatedInputs = 0, rejectedBatches = 0, omittedRecent = 0;
 
@@ -103,7 +113,7 @@ module.exports = (app, ipcMain, userData, client) => {
       schemaVersion: 3, sessionStartedAt: new Date(started).toISOString(), client, gpu,
       sessionId: journal.id, historyDirectory: journal.directory,
       counts, omittedByRenderer: omitted, startup, worst,
-      coverage: { deduplicatedInputs, rejectedBatches, omittedByType, evictedFromRecent: omittedRecent, omittedFromJournal: journal.omitted() },
+      coverage: { deduplicatedInputs, rejectedBatches, omittedByType, evictedFromRecent: omittedRecent, omittedFromJournal: journal.omitted(), cpu: cpuCoverage },
       events: [...events].sort((a, b) => a.sinceStartMs - b.sinceStartMs)
     };
     try {
@@ -137,7 +147,7 @@ module.exports = (app, ipcMain, userData, client) => {
     if (event.durationMs > 0) {
       const peaks = worst[type] ??= [];
       peaks.push(event);
-      peaks.sort((a, b) => b.durationMs - a.durationMs);
+      peaks.sort((a, b) => type === 'renderer-cpu' ? b.sampledBusyMs - a.sampledBusyMs : b.durationMs - a.durationMs);
       if (peaks.length > 4) peaks.pop();
     }
     journal.append(event, type.endsWith('-exit') || type === 'renderer-unresponsive' || type === 'session-ended');
@@ -256,6 +266,40 @@ module.exports = (app, ipcMain, userData, client) => {
   const relativeTime = (at, now) => Number.isFinite(at) && at >= started - 1000 && at <= now + 1000
     ? Math.round(Math.min(now, at) - started) : undefined;
   const interactiveTypes = ['renderer-frame', 'renderer-input'];
+  const cpuIncidentTypes = [...interactiveTypes, 'renderer-task'];
+
+  const persistCpu = (bucket, incident) => {
+    bucket.seq ??= record('renderer-cpu', {
+      ...bucket.detail,
+      relatedFrameSeq: incident?.type === 'renderer-frame' ? incident.seq : undefined,
+      relatedInputSeq: incident?.type === 'renderer-input' ? incident.seq : undefined
+    }, started + bucket.at).seq;
+    return bucket.seq;
+  };
+
+  const correlateCpu = (window, incident, buckets) => {
+    const { matches, profiledOverlapMs, profiledStageOverlapMs } = matchCpuIncident(buckets, incident);
+    if (!matches.length) return;
+    if (!cpuLinked.has(incident)) {
+      cpuLinked.add(incident);
+      cpuCoverage.linkedIncidents++;
+    }
+    const matchedWindows = matches.map(({ bucket, overlapMs, stageOverlapMs }) => ({
+      cpuSeq: persistCpu(bucket, incident), overlapMs, stageOverlapMs
+    }));
+    record('renderer-cpu-correlation', {
+      process: 'renderer', role: window.role, window: window.id, document: incident.document,
+      view: incident.view, navigation: incident.navigation, incidentSeq: incident.seq, incidentType: incident.type,
+      dominantDelay: incident.dominantDelay, profiledOverlapMs, profiledStageOverlapMs, windows: matchedWindows
+    }, started + incident.sinceStartMs);
+  };
+
+  const captureCpuIncident = (window, incident) => {
+    cpuCoverage.incidents++;
+    for (const buckets of window.cpuSegments) correlateCpu(window, incident, buckets);
+    window.cpuIncidents.push(incident);
+    if (window.cpuIncidents.length > 128) window.cpuIncidents.shift();
+  };
 
   const correlate = (window, fresh) => {
     const ranks = ['first-input-timestamp', 'handler-overlap', 'interaction-overlap'];
@@ -276,7 +320,8 @@ module.exports = (app, ipcMain, userData, client) => {
         record('renderer-correlation', {
           process: 'renderer', role: window.role, window: window.id, document: frame.document,
           navigation: input.navigation ?? frame.navigation,
-          frameSeq: frame.seq, inputSeq: input.seq, interaction: input.interaction, match
+          frameSeq: frame.seq, inputSeq: input.seq, interaction: input.interaction, match,
+          presentation: presentationFor(frame, input)
         }, started + input.sinceStartMs);
       }
       window.recent.push(entry);
@@ -310,6 +355,15 @@ module.exports = (app, ipcMain, userData, client) => {
       if (raw.type === 'renderer-frame') {
         const firstInput = relativeTime(raw.firstInputAt, now);
         if (firstInput <= sinceStart + item.durationMs) detail.firstInputSinceStartMs = firstInput;
+        const paint = relativeTime(raw.paintAt, now);
+        const presented = relativeTime(raw.presentedAt, now);
+        if (paint >= sinceStart && paint <= sinceStart + item.durationMs + 2) {
+          detail.paintSinceStartMs = paint;
+          if (presented >= paint) {
+            detail.presentedSinceStartMs = presented;
+            detail.paintToPresentationMs = presented - paint;
+          }
+        }
       }
       if (raw.type === 'renderer-input') {
         if (Number.isSafeInteger(raw.interaction) && raw.interaction > 0) detail.interaction = raw.interaction;
@@ -322,35 +376,55 @@ module.exports = (app, ipcMain, userData, client) => {
       }
       const entry = record(raw.type, detail, at);
       if (interactiveTypes.includes(raw.type)) fresh.push(entry);
+      if (cpuIncidentTypes.includes(raw.type)) captureCpuIncident(window, entry);
     }
     correlate(window, fresh);
     queueWrite();
   });
 
-  const recordCpu = (contents, sample) => {
+  const recordCpu = (contents, segment) => {
     const window = windows.get(contents);
+    if (stopped || !window?.role || !Array.isArray(segment?.buckets)) return;
     const now = nowWall();
-    const at = relativeTime(sample?.at, now);
-    const durationMs = ms(sample?.durationMs);
-    const sampleCount = ms(sample?.sampleCount);
-    if (!window?.role || at === undefined || !durationMs || !sampleCount || !Array.isArray(sample?.stacks)) return;
-    const location = navigationFor(window.timeline, started + at, started + at + durationMs, now, 'unknown');
-    const stacks = sample.stacks.slice(0, 6).map(source => ({ ...decodeScript(source), samples: ms(source?.samples) }));
-    const related = window.recent.filter(event => event.type === 'renderer-frame' &&
-      event.sinceStartMs < at + durationMs && event.sinceStartMs + event.durationMs > at)
-      .sort((a, b) => b.durationMs - a.durationMs)[0];
-    record('renderer-cpu', {
-      process: 'renderer', window: window.id, role: window.role, ...location, stacks,
-      durationMs, sampleCount, sampledBusyMs: ms(sample.sampledBusyMs), samplingIntervalMs: ms(sample.samplingIntervalMs),
-      clock: pick(sample.clock, ['synchronized', 'estimated']), relatedFrameSeq: related?.seq
-    }, started + at);
+    const buckets = [];
+    for (const sample of segment.buckets.slice(0, 64)) {
+      const at = relativeTime(sample?.at, now);
+      const durationMs = ms(sample?.durationMs);
+      if (at === undefined || !durationMs || durationMs > 250 || !Array.isArray(sample?.stacks)) continue;
+      const location = navigationFor(window.timeline, started + at, started + at + durationMs, now, 'unknown');
+      const stacks = sample.stacks.slice(0, 6).map(source => ({ ...decodeScript(source), samples: ms(source?.samples) }));
+      buckets.push({ at, background: sample.background === true, detail: {
+        process: 'renderer', window: window.id, role: window.role, ...location, stacks, durationMs,
+        sampleCount: ms(sample.sampleCount) ?? 0, sampledBusyMs: ms(sample.sampledBusyMs) ?? 0,
+        sampledIdleMs: ms(sample.sampledIdleMs), sampledNativeMs: ms(sample.sampledNativeMs),
+        sampledGcMs: ms(sample.sampledGcMs), unsampledMs: ms(sample.unsampledMs),
+        samplingIntervalMs: ms(sample.samplingIntervalMs), clock: pick(sample.clock, ['synchronized', 'estimated'])
+      } });
+    }
+    if (!buckets.length) return;
+    cpuCoverage.segments++;
+    cpuCoverage.candidateWindows += buckets.length;
+    const stopRoundTripMs = ms(segment.stopRoundTripMs);
+    const mainSummaryMs = ms(segment.mainSummaryMs);
+    if (stopRoundTripMs !== undefined) cpuCoverage.maxProfilerStopRoundTripMs = Math.max(cpuCoverage.maxProfilerStopRoundTripMs ?? 0, stopRoundTripMs);
+    if (mainSummaryMs !== undefined) cpuCoverage.maxMainSummaryMs = Math.max(cpuCoverage.maxMainSummaryMs ?? 0, mainSummaryMs);
+    window.cpuSegments.push(buckets);
+    if (window.cpuSegments.length > 4) window.cpuSegments.shift();
+    for (const incident of window.cpuIncidents) correlateCpu(window, incident, buckets);
+    for (const bucket of buckets) {
+      if (bucket.background) persistCpu(bucket);
+    }
+    if (cpuCoverage.segments === 1 || cpuCoverage.segments % 8 === 0) queueWrite();
   };
 
   const discordPage = url => /^https:\/\/(?:[a-z0-9-]+\.)?discord\.com\//.test(url);
   const renderer = readFileSync(join(__dirname, 'rendererDiagnostics.js'), 'utf8') + '\n//# sourceURL=openasar://diagnostics.js';
   const watch = contents => {
     if (windows.has(contents) || windows.size >= 4) return;
-    const state = { id: ++nextWindow, role: null, navigation: 0, lastReport: 0, timeline: [], recent: [], links: new Set() };
+    const state = {
+      id: ++nextWindow, role: null, navigation: 0, lastReport: 0, timeline: [], recent: [], links: new Set(),
+      cpuIncidents: [], cpuSegments: []
+    };
     windows.set(contents, state);
     const details = () => ({ process: 'renderer', window: state.id, role: state.role, navigation: state.navigation });
     const identify = () => {
@@ -381,7 +455,9 @@ module.exports = (app, ipcMain, userData, client) => {
         if (!features) return;
         record('renderer-capabilities', {
           ...details(), frames: features.frames === true, tasks: features.tasks === true,
-          input: features.input === true, resources: features.resources === true, cadence: features.cadence === true
+          input: features.input === true, resources: features.resources === true, cadence: features.cadence === true,
+          framePaint: features.framePaint === true, framePresentation: features.framePresentation === true,
+          frameStyle: features.frameStyle === true, frameLayout: features.frameLayout === true
         });
       }).catch(e => log('Diagnostics', 'Could not observe renderer', e.message));
     });
@@ -400,7 +476,8 @@ module.exports = (app, ipcMain, userData, client) => {
     });
     contents.on('responsive', () => {
       if (!state.unresponsiveAt) return;
-      record('renderer-recovered', { ...details(), durationMs: nowWall() - state.unresponsiveAt }, state.unresponsiveAt);
+      const incident = record('renderer-recovered', { ...details(), durationMs: nowWall() - state.unresponsiveAt }, state.unresponsiveAt);
+      captureCpuIncident(state, incident);
       state.unresponsiveAt = undefined;
     });
     contents.on('render-process-gone', (_event, reason) => {

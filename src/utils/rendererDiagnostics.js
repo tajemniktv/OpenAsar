@@ -10,6 +10,7 @@
   const interactionById = new Map();
   const omittedByType = {};
   const ms = n => Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+  const optionalMs = n => Number.isFinite(n) && n >= 0 ? ms(n) : undefined;
   const documentStartedAt = ms(performance.timeOrigin);
   let timer, omitted = 0, deduplicatedInputs = 0, nextInteraction = 0;
 
@@ -122,11 +123,16 @@
       const end = frame.startTime + frame.duration;
       const scripts = frame.scripts ?? [];
       const selected = [...scripts].sort((a, b) => b.duration - a.duration).slice(0, 4);
+      const paint = frame.paintTime > 0 && frame.paintTime >= frame.startTime && frame.paintTime <= end + 1 ? frame.paintTime : undefined;
+      const presented = Number.isFinite(frame.presentationTime) && frame.presentationTime >= paint ? frame.presentationTime : undefined;
+      const absoluteTime = stamp => stamp === undefined ? undefined : ms(performance.timeOrigin + stamp);
       queue('renderer-frame', frame, context, {
         blockingMs: ms(frame.blockingDuration),
         beforeRenderMs: ms(frame.renderStart ? frame.renderStart - frame.startTime : frame.duration),
         preLayoutMs: ms(frame.styleAndLayoutStart && frame.renderStart ? frame.styleAndLayoutStart - frame.renderStart : 0),
         postLayoutStartMs: ms(frame.styleAndLayoutStart ? end - frame.styleAndLayoutStart : 0),
+        renderStyleMs: optionalMs(frame.styleDuration), renderLayoutMs: optionalMs(frame.layoutDuration),
+        paintAt: absoluteTime(paint), presentedAt: absoluteTime(presented),
         scriptMs: ms(scripts.reduce((sum, script) => sum + script.duration, 0)),
         forcedLayoutMs: ms(scripts.reduce((sum, script) => sum + (script.forcedStyleAndLayoutDuration ?? 0), 0)),
         hadInput: frame.firstUIEventTimestamp > 0,
@@ -137,11 +143,13 @@
           entryPoint: script.invokerType,
           durationMs: ms(script.duration),
           forcedLayoutMs: ms(script.forcedStyleAndLayoutDuration),
+          forcedStyleRecalcMs: optionalMs(script.forcedStyleDuration), forcedReflowMs: optionalMs(script.forcedLayoutDuration),
           pauseMs: ms(script.pauseDuration)
         }))
       });
     });
-  } else {
+  }
+  if (!observing.has('long-animation-frame')) {
     observe('longtask', (task, context) => {
       if (task.duration >= 80) queue('renderer-task', task, context, { attribution: task.name });
     });
@@ -234,8 +242,13 @@
   }
 
   window.addEventListener('pagehide', flush);
+  const frameTiming = window.PerformanceLongAnimationFrameTiming?.prototype;
   return {
     frames: observing.has('long-animation-frame'), tasks: observing.has('longtask'),
-    input: observing.has('event'), resources: observing.has('resource'), cadence
+    input: observing.has('event'), resources: observing.has('resource'), cadence,
+    framePaint: Boolean(frameTiming && 'paintTime' in frameTiming),
+    framePresentation: Boolean(frameTiming && 'presentationTime' in frameTiming),
+    frameStyle: Boolean(frameTiming && 'styleDuration' in frameTiming),
+    frameLayout: Boolean(frameTiming && 'layoutDuration' in frameTiming)
   };
 })();
