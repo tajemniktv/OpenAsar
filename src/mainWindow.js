@@ -62,17 +62,14 @@
       [...document.querySelectorAll('[class*="sidebar"] [class*="info"] [class*="line"]')].find(x => x.textContent?.startsWith('Host '));
 
     if (versionInfo) {
-      const oaVersionInfo = versionInfo.cloneNode(true);
-      const oaVersion = oaVersionInfo.children?.[0] ?? oaVersionInfo;
+      const oaVersionInfo = versionInfo.cloneNode(false);
+      const oaVersion = versionInfo.firstElementChild?.cloneNode(false) ?? oaVersionInfo;
       oaVersion.id = 'openasar-ver';
       oaVersion.textContent = 'OpenAsar ' + <version>;
       oaVersion.style.cursor = 'pointer';
       oaVersion.onclick = openSettings;
 
-      if (oaVersionInfo !== oaVersion) {
-        oaVersionInfo.textContent = '';
-        oaVersionInfo.appendChild(oaVersion);
-      }
+      if (oaVersionInfo !== oaVersion) oaVersionInfo.appendChild(oaVersion);
 
       const versionTarget = versionInfo.parentElement?.parentElement?.lastElementChild;
       if (versionTarget) versionTarget.insertAdjacentElement('beforebegin', oaVersionInfo);
@@ -122,35 +119,67 @@
 
   const settingsMarkers = '[data-list-id="settings-sidebar"], [data-list-item-id^="settings-sidebar___"], [data-settings-sidebar-item], .bd-version-info, [class*="compactInfo"]';
   const isInsideSettings = node => node.isConnected && node.nodeType === 1 && node.closest(settingsMarkers);
-  const containsSettings = node => node.isConnected && node.nodeType === 1 &&
-    (node.matches(settingsMarkers) || (node.childElementCount > 0 && node.querySelector(settingsMarkers)));
   const hasSettingsLinks = () => {
     if (!versionLink?.isConnected || versionLink.ownerDocument !== document || versionLink.id !== 'openasar-ver') versionLink = null;
     if (!itemLink?.isConnected || itemLink.ownerDocument !== document || itemLink.id !== 'openasar-item') itemLink = null;
     return versionLink && itemLink;
   };
-  let settingsPending = false;
+  const pendingSubtrees = new Set();
+  let settingsPending = false, knownSettings = false, pendingParent, scanRoot;
+
+  const clearSettingsProbe = () => {
+    knownSettings = false;
+    pendingParent = scanRoot = null;
+    pendingSubtrees.clear();
+  };
+
+  const hasSettingsBelow = node => (node === document || node.isConnected) && node.querySelector(settingsMarkers);
   const queueSettings = () => {
-    if (hasSettingsLinks() || settingsPending || document.hidden) return;
+    if (settingsPending) return;
     settingsPending = true;
     whenIdle(() => {
       settingsPending = false;
-      if (!document.hidden) injectSettings();
+      const found = !document.hidden && !hasSettingsLinks() &&
+        (knownSettings || (scanRoot ? hasSettingsBelow(scanRoot) : [...pendingSubtrees].some(hasSettingsBelow)));
+      clearSettingsProbe();
+      if (found) injectSettings();
     }, 750);
+  };
+  const settingsFound = () => {
+    knownSettings = true;
+    pendingSubtrees.clear();
+    queueSettings();
   };
 
   const settingsObserver = new MutationObserver(changes => {
-    if (hasSettingsLinks() || settingsPending || document.hidden) return;
+    if (hasSettingsLinks() || document.hidden || knownSettings) return;
+    if (scanRoot) {
+      if (scanRoot !== document && changes.some(({ target }) => target !== scanRoot)) scanRoot = document;
+      return;
+    }
     const checkedTargets = changes.length > 1 ? new Set() : null;
     for (const change of changes) {
       if (!checkedTargets?.has(change.target)) {
         checkedTargets?.add(change.target);
-        if (isInsideSettings(change.target)) return queueSettings();
+        if (isInsideSettings(change.target)) return settingsFound();
       }
       for (const node of change.addedNodes) {
-        if (containsSettings(node)) return queueSettings();
+        if (!node.isConnected || node.nodeType !== 1 || pendingSubtrees.has(node)) continue;
+        if (node.matches(settingsMarkers)) return settingsFound();
+        if (!node.childElementCount) continue;
+        // Descendant queries can walk an entire Discord view. Keep them out of the mutation microtask.
+        if (!pendingSubtrees.size) pendingParent = change.target;
+        else if (pendingParent !== change.target) pendingParent = document;
+        if (pendingSubtrees.size >= 32) {
+          pendingSubtrees.clear();
+          scanRoot = pendingParent !== document && changes.every(({ target }) => target === pendingParent)
+            ? pendingParent : document;
+          return queueSettings();
+        }
+        pendingSubtrees.add(node);
       }
     }
+    if (pendingSubtrees.size) queueSettings();
   });
   settingsObserver.observe(document.documentElement, {
     childList: true,
@@ -160,7 +189,8 @@
   });
 
   const checkSettings = () => {
-    if (!document.hidden && document.querySelector(settingsMarkers)) queueSettings();
+    if (document.hidden) return clearSettingsProbe();
+    if (!hasSettingsLinks() && document.querySelector(settingsMarkers)) settingsFound();
   };
   checkSettings();
   document.addEventListener('visibilitychange', checkSettings);

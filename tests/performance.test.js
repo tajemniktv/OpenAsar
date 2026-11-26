@@ -70,9 +70,69 @@ test('renderer searches each connected mutation target once and keeps deferred s
   assert.equal(idLookups, 0);
   assert.equal(idle.length, 0);
 
-  const settings = { nodeType: 1, isConnected: true, matches: () => false, childElementCount: 1, querySelector: () => ({}) };
+  let subtreeLookups = 0;
+  const settings = {
+    nodeType: 1, isConnected: true, matches: () => false, childElementCount: 1,
+    querySelector() { subtreeLookups++; return null; }
+  };
   observeMutations([{ target, addedNodes: [settings] }]);
   observeMutations([{ target, addedNodes: [settings] }]);
   assert.equal(idle.length, 1);
+  assert.equal(subtreeLookups, 0);
   assert.equal(idLookups, 0);
+  idle.shift()();
+  assert.equal(subtreeLookups, 1);
+});
+
+test('renderer bounds overflow to one deferred lookup and widens it for mixed mutation targets', () => {
+  const code = readFileSync(join(__dirname, '../src/mainWindow.js'), 'utf8')
+    .replace('<version>', '"test"').replace('<notrack>', 'false').replace('<themesync>', 'false');
+  const idle = [];
+  let observeMutations, documentLookups = 0;
+  runInNewContext(code, {
+    window: {},
+    document: {
+      documentElement: {},
+      hidden: false,
+      querySelector() { documentLookups++; return null; },
+      addEventListener() {}
+    },
+    MutationObserver: class {
+      constructor(callback) { observeMutations = callback; }
+      observe() {}
+    },
+    requestIdleCallback(callback) { idle.push(callback); }
+  });
+
+  let parentLookups = 0;
+  const target = {
+    nodeType: 1, isConnected: true, closest: () => null,
+    querySelector() { parentLookups++; return null; }
+  };
+  const otherTarget = { ...target };
+  const addedNodes = Array.from({ length: 64 }, () => ({
+    nodeType: 1, isConnected: true, matches: () => false, childElementCount: 1,
+    querySelector: () => assert.fail('Overflow must discard queued subtree queries')
+  }));
+  observeMutations([{ target, addedNodes }]);
+  observeMutations([{ target, addedNodes }]);
+  assert.equal(idle.length, 1);
+  assert.equal(documentLookups, 1);
+  assert.equal(parentLookups, 0);
+  idle.shift()();
+  assert.equal(documentLookups, 1);
+  assert.equal(parentLookups, 1);
+
+  observeMutations([{ target, addedNodes }]);
+  observeMutations([{ target: otherTarget, addedNodes }]);
+  assert.equal(idle.length, 1);
+  idle.shift()();
+  assert.equal(documentLookups, 2);
+  assert.equal(parentLookups, 1);
+
+  observeMutations([{ target, addedNodes }, { target: otherTarget, addedNodes }]);
+  assert.equal(idle.length, 1);
+  idle.shift()();
+  assert.equal(documentLookups, 3);
+  assert.equal(parentLookups, 1);
 });
