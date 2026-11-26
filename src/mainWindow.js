@@ -12,11 +12,41 @@
     } catch { }
   }
 
-  const whenIdle = (callback, timeout) => {
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(callback, { timeout });
-    else setTimeout(callback, 0);
+  let paintOpportunity, releasePaint;
+  const letWindowPaint = () => {
+    if (paintOpportunity || document.hidden || typeof requestAnimationFrame !== 'function') return;
+    paintOpportunity = new Promise(resolve => {
+      let frame, fallback;
+      const finish = () => {
+        if (releasePaint !== finish) return;
+        cancelAnimationFrame(frame);
+        clearTimeout(fallback);
+        paintOpportunity = releasePaint = undefined;
+        resolve();
+      };
+      releasePaint = finish;
+      // The first callback runs before paint, so resume at the next rendering opportunity.
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(finish); });
+      fallback = setTimeout(finish, 250);
+    });
   };
 
+  const whenIdle = (callback, timeout) => {
+    const run = () => {
+      if (paintOpportunity) paintOpportunity.then(schedule);
+      else callback();
+    };
+    const schedule = () => {
+      if (paintOpportunity) paintOpportunity.then(schedule);
+      else if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout });
+      else setTimeout(run, 0);
+    };
+    schedule();
+  };
+  window.addEventListener('focus', letWindowPaint);
+  window.addEventListener('blur', letWindowPaint);
+
+  let queueTheme;
   if ('<themesync>' === 'true') {
     const themeVariables = ['--background-primary', '--background-secondary', '--brand-experiment', '--header-primary', '--text-muted'];
     let lastTheme, themePending = false;
@@ -40,14 +70,13 @@
       lastTheme = value;
     };
 
-    const queueTheme = () => {
+    queueTheme = () => {
       if (themePending || document.hidden) return;
       themePending = true;
       whenIdle(() => syncTheme().catch(() => {}).finally(() => { themePending = false; }), 2000);
     };
     queueTheme();
     setInterval(queueTheme, 10000);
-    document.addEventListener('visibilitychange', queueTheme);
   }
 
   const openSettings = () => DiscordNative.ipc.send('DISCORD_UPDATED_QUOTES', 'o');
@@ -150,15 +179,28 @@
     pendingSubtrees.clear();
     queueSettings();
   };
+  const queueDocumentProbe = () => {
+    pendingSubtrees.clear();
+    scanRoot = document;
+    queueSettings();
+  };
+  const canRevealSettings = change => change.type === 'attributes' || change.addedNodes.length > 0;
 
   const settingsObserver = new MutationObserver(changes => {
-    if (hasSettingsLinks() || document.hidden || knownSettings) return;
+    if (document.hidden) return;
+    const hadVersion = versionLink, hadItem = itemLink;
+    if (hasSettingsLinks()) return;
+    if ((hadVersion && !versionLink) || (hadItem && !itemLink)) return queueDocumentProbe();
+    if (knownSettings) return;
     if (scanRoot) {
-      if (scanRoot !== document && changes.some(({ target }) => target !== scanRoot)) scanRoot = document;
+      if (scanRoot !== document && changes.some(change => canRevealSettings(change) && change.target !== scanRoot)) {
+        scanRoot = document;
+      }
       return;
     }
     const checkedTargets = changes.length > 1 ? new Set() : null;
     for (const change of changes) {
+      if (!canRevealSettings(change)) continue;
       if (!checkedTargets?.has(change.target)) {
         checkedTargets?.add(change.target);
         if (isInsideSettings(change.target)) return settingsFound();
@@ -188,10 +230,15 @@
     attributeFilter: ['data-list-id', 'data-list-item-id', 'data-settings-sidebar-item']
   });
 
-  const checkSettings = () => {
-    if (document.hidden) return clearSettingsProbe();
-    if (!hasSettingsLinks() && document.querySelector(settingsMarkers)) settingsFound();
-  };
-  checkSettings();
-  document.addEventListener('visibilitychange', checkSettings);
+  if (!document.hidden && document.querySelector(settingsMarkers)) settingsFound();
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      releasePaint?.();
+      clearSettingsProbe();
+      return;
+    }
+    letWindowPaint();
+    queueTheme?.();
+    if (!hasSettingsLinks()) queueDocumentProbe();
+  });
 })();

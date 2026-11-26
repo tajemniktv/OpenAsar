@@ -48,7 +48,7 @@ test('renderer searches each connected mutation target once and keeps deferred s
   let observeMutations, targetLookups = 0, idLookups = 0;
   const idle = [];
   runInNewContext(code, {
-    window: {},
+    window: { addEventListener() {} },
     document: {
       documentElement: {},
       hidden: false,
@@ -64,6 +64,9 @@ test('renderer searches each connected mutation target once and keeps deferred s
   });
 
   const target = { nodeType: 1, isConnected: true, closest() { targetLookups++; return null; } };
+  observeMutations(Array.from({ length: 64 }, () => ({ type: 'childList', target, addedNodes: [] })));
+  assert.equal(targetLookups, 0);
+  assert.equal(idle.length, 0);
   const detached = { nodeType: 1, isConnected: false, matches: () => assert.fail('Ignored detached node was queried') };
   observeMutations(Array.from({ length: 64 }, () => ({ target, addedNodes: [detached] })));
   assert.equal(targetLookups, 1);
@@ -90,7 +93,7 @@ test('renderer bounds overflow to one deferred lookup and widens it for mixed mu
   const idle = [];
   let observeMutations, documentLookups = 0;
   runInNewContext(code, {
-    window: {},
+    window: { addEventListener() {} },
     document: {
       documentElement: {},
       hidden: false,
@@ -135,4 +138,64 @@ test('renderer bounds overflow to one deferred lookup and widens it for mixed mu
   idle.shift()();
   assert.equal(documentLookups, 3);
   assert.equal(parentLookups, 1);
+});
+
+test('focus and visibility defer pending renderer work through a paint opportunity', async () => {
+  const code = readFileSync(join(__dirname, '../src/mainWindow.js'), 'utf8')
+    .replace('<version>', '"test"').replace('<notrack>', 'false').replace('<themesync>', 'true');
+  const idle = [], frames = new Map(), timers = new Map(), windowEvents = new Map(), documentEvents = new Map();
+  let scans = 0, styleReads = 0, nextId = 0;
+  const schedule = (queue, callback) => {
+    queue.set(++nextId, callback);
+    return nextId;
+  };
+  const runFrame = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback();
+  };
+  const document = {
+    documentElement: {}, body: {}, hidden: false,
+    querySelector() { scans++; return null; },
+    addEventListener(event, callback) { documentEvents.set(event, callback); }
+  };
+  runInNewContext(code, {
+    window: { DiscordNative: { userDataCache: {} }, addEventListener(event, callback) { windowEvents.set(event, callback); } },
+    document,
+    MutationObserver: class { observe() {} },
+    requestIdleCallback(callback) { idle.push(callback); },
+    requestAnimationFrame: callback => schedule(frames, callback),
+    cancelAnimationFrame: id => frames.delete(id),
+    setTimeout: callback => schedule(timers, callback),
+    clearTimeout: id => timers.delete(id),
+    setInterval() {},
+    getComputedStyle() { styleReads++; return { getPropertyValue: () => '#fff' }; }
+  });
+
+  windowEvents.get('focus')();
+  idle.shift()(); // The initial theme read was already scheduled before focus changed.
+  documentEvents.get('visibilitychange')();
+  assert.equal(scans, 1);
+  assert.equal(styleReads, 0);
+  runFrame();
+  await Promise.resolve();
+  assert.equal(idle.length, 0);
+  runFrame();
+  await Promise.resolve();
+  for (const callback of idle.splice(0)) callback();
+  assert.equal(scans, 2);
+  assert.equal(styleReads, 1);
+  assert.equal(timers.size, 0);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  windowEvents.get('blur')();
+  documentEvents.get('visibilitychange')();
+  assert.equal(scans, 2);
+  const [fallback] = timers.values();
+  fallback(); // Occluded windows may not have another rendering opportunity.
+  await Promise.resolve();
+  for (const callback of idle.splice(0)) callback();
+  assert.equal(scans, 3);
+  assert.equal(frames.size, 0);
 });
