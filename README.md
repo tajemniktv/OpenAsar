@@ -30,4 +30,8 @@ The splash and settings windows load from the app archive. In settings, you can 
 
 Advanced settings include a keyboard shortcut, a V8 compile cache for repeat launches, a switch to keep Discord's content security policy with custom themes, and a fix for identical duplicate CORS response headers.
 
-**Record freezes locally** writes `openasar-diagnostics.json` in the Discord profile. It records startup checkpoints, main-process delays, slow frames and input, slow resources, renderer hangs, and process exits. The latest 128 events and the four longest examples of each timed event are retained for each session. Frame details include script owner and source offset where Chromium exposes them. The report stores categories and timings in place of URLs, channel IDs, message text, or keystrokes. Resource timing may coincide with a UI stall without causing it. Script and render timings can overlap.
+**Record freezes locally** keeps a rolling report and journal across up to eight Discord sessions. Use **Open latest report** or **Open history** in Advanced settings. The latest summary is `openasar-diagnostics.json` in the Discord profile. Session reports and bounded journals are under `openasar-diagnostics-history`.
+
+The recorder links frames and input delays to navigation, preserves startup and process events, and retains script locations where Chromium exposes them. It also samples one Discord renderer at 20 ms intervals and keeps the busiest windows with source locations for nested JavaScript work. Sampling pauses when its window is hidden or minimized or when Chromium DevTools is opened. Sample counts estimate activity and are separate from measured stall duration. A slow resource can coincide with a UI stall, and script and render timings can overlap.
+
+Reports keep timings, categories, public bundle identifiers, and sanitized source locations. Raw URLs, channel IDs, messages, typed input, and raw CPU profiles stay out of the files.

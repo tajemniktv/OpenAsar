@@ -52,6 +52,16 @@ settingsTab.addEventListener('click', () => {
 
 themingTab.addEventListener('click', () => showSection(theming));
 advancedTab.addEventListener('click', () => showSection(advanced));
+const diagnosticsStatus = document.getElementById('diagnostics-status');
+const openDiagnostics = async kind => {
+  let message;
+  try { message = await Native.openDiagnostics(kind); }
+  catch { message = 'OpenAsar could not open the diagnostics.'; }
+  diagnosticsStatus.textContent = message ?? '';
+  diagnosticsStatus.hidden = !message;
+};
+document.getElementById('diagnostics-report').addEventListener('click', () => openDiagnostics('latest'));
+document.getElementById('diagnostics-history').addEventListener('click', () => openDiagnostics('history'));
 css.addEventListener('change', saveCss);
 window.addEventListener('beforeunload', saveCss);
 document.getElementById('close').addEventListener('click', () => window.close());

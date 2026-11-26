@@ -1,4 +1,6 @@
 const { ipcMain, app, shell } = require('electron');
+const { join } = require('path');
+const { stat } = require('fs').promises;
 
 ipcMain.on('DISCORD_UPDATED_QUOTES', (e, c) => {
   if (c === 'o') exports.open();
@@ -15,8 +17,9 @@ const fromConfig = event => win && !win.isDestroyed() && event.sender === win.we
 ipcMain.on('cs', (event, config) => {
   if (!fromConfig(event)) return;
   if (typeof config === 'string') {
-    global.oaVersion = config + '-';
-    require('../asarUpdate')().then(restart);
+    if (config === 'skunkworks') {
+      require('../asarUpdate')(config).then(updated => { if (updated) restart(); });
+    }
     return;
   }
 
@@ -36,6 +39,19 @@ ipcMain.on('cr', event => {
 
 ipcMain.on('of', event => {
   if (fromConfig(event)) shell.openPath(require('../paths').getUserData() + '/settings.json');
+});
+
+ipcMain.handle('openasar-diagnostics-open', async (event, kind) => {
+  if (!fromConfig(event) || event.senderFrame?.parent !== null) return '';
+  if (kind !== 'latest' && kind !== 'history') return '';
+
+  const history = kind === 'history';
+  const target = join(require('../paths').getUserData(), history ? 'openasar-diagnostics-history' : 'openasar-diagnostics.json');
+  const info = await stat(target).catch(() => null);
+  if (history ? !info?.isDirectory() : !info?.isFile()) {
+    return history ? 'No diagnostics history yet.' : 'No diagnostics report yet.';
+  }
+  return (await shell.openPath(target)) ? 'OpenAsar could not open the diagnostics.' : '';
 });
 
 exports.open = () => {

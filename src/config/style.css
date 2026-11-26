@@ -58,6 +58,8 @@ main { padding-inline: 20px; }
 small { display: block; margin-top: 2px; color: #b5bac1; }
 input[type="checkbox"] { inline-size: 18px; block-size: 18px; accent-color: #7984ff; }
 #theming { padding-top: 14px; }
+.diagnostics-actions { display: flex; gap: 8px; margin-block: 8px; }
+#diagnostics-status { margin-block: 8px; color: #b5bac1; }
 textarea {
   display: block;
   box-sizing: border-box;

@@ -64,9 +64,14 @@
         <input id="settingsShortcut" type="checkbox">
       </label>
       <label>
-        <span>Record freezes locally<small>Log slow frames, delayed input, startup work, and process exits.</small></span>
+        <span>Record freezes locally<small>Keep performance reports across Discord sessions.</small></span>
         <input id="performanceDiagnostics" type="checkbox">
       </label>
+      <div class="diagnostics-actions">
+        <button id="diagnostics-report" type="button">Open latest report</button>
+        <button id="diagnostics-history" type="button">Open history</button>
+      </div>
+      <p id="diagnostics-status" role="status" hidden></p>
       <label>
         <span>Cache compiled JavaScript<small>Experimental. May speed up repeat launches.</small></span>
         <input id="compileCache" type="checkbox">

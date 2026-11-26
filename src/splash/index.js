@@ -3,52 +3,55 @@ const { app, ipcMain } = require('electron');
 const moduleUpdater = require("../updater/moduleUpdater");
 const updater = require("../updater/updater");
 
-let launched, win, latestState;
+let launched, shown, win, latestState, closeTimer, quickstartTimer, stopLegacyUpdates;
 
 
 exports.initSplash = (startMin) => {
-  const inst = updater.getUpdater();
-  if (inst) initNew(inst);
-    else initOld();
-
   launchSplash(startMin);
 
+  const inst = updater.getUpdater();
+  if (inst) initNew(inst);
+  else initOld();
 
-  if (process.env.OPENASAR_QUICKSTART || oaConfig.quickstart) setTimeout(() => {
-    destroySplash();
 
-    launchMain();
-
-    setTimeout(() => {
-      events.emit('APP_SHOULD_SHOW');
-    }, 100);
-  }, 300);
+  if (!shown && (process.env.OPENASAR_QUICKSTART || oaConfig.quickstart)) {
+    quickstartTimer = setTimeout(() => {
+      if (!win || shown) return;
+      launchMain();
+      destroySplash();
+      setTimeout(exports.pageReady, 100);
+    }, 300);
+  }
 };
 
 exports.focusWindow = () => win?.focus?.();
-exports.pageReady = () => destroySplash() || process.nextTick(() => events.emit('APP_SHOULD_SHOW'));
+exports.pageReady = () => {
+  if (!launched || shown) return;
+  shown = true;
+  clearTimeout(quickstartTimer);
+  destroySplash();
+  process.nextTick(() => events.emit('APP_SHOULD_SHOW'));
+};
 
 const destroySplash = () => {
-  win?.setSkipTaskbar?.(true);
+  const splash = win;
+  if (!splash || closeTimer) return;
+  splash.setSkipTaskbar(true);
 
-  setTimeout(() => {
-    if (!win) return;
-
-    win.hide();
-    win.close();
-    win = null;
+  closeTimer = setTimeout(() => {
+    closeTimer = undefined;
+    if (win !== splash) return;
+    splash.hide();
+    splash.close();
   }, 100);
 };
 
 const launchMain = () => {
-  moduleUpdater.events.removeAllListeners(); // Remove updater v1 listeners
-
-  if (!launched && win != null) {
-    sendState('starting');
-
-    launched = true;
-    events.emit('APP_SHOULD_LAUNCH');
-  }
+  if (launched || !win) return;
+  launched = true;
+  stopLegacyUpdates?.();
+  sendState('starting');
+  events.emit('APP_SHOULD_LAUNCH');
 };
 
 const sendState = (status, s = {}) => {
@@ -69,12 +72,24 @@ const launchSplash = (startMin) => {
     if (latestState) splash.webContents.send('state', latestState);
   });
 
-  if (process.platform !== 'darwin') win.on('closed', () => !launched && app.quit());
+  const fromSplash = event => win === splash && event.sender === splash.webContents && event.senderFrame?.parent === null;
+  const skip = event => { if (fromSplash(event)) launchMain(); };
+  const quit = event => { if (fromSplash(event)) app.quit(); };
+  ipcMain.on('ss', skip);
+  ipcMain.on('sq', quit);
 
-  ipcMain.on('ss', launchMain);
-  ipcMain.on('sq', app.quit);
+  splash.once('closed', () => {
+    if (win === splash) win = null;
+    clearTimeout(quickstartTimer);
+    clearTimeout(closeTimer);
+    closeTimer = undefined;
+    stopLegacyUpdates?.();
+    ipcMain.removeListener('ss', skip);
+    ipcMain.removeListener('sq', quit);
+    if (!launched && process.platform !== 'darwin') app.quit();
+  });
 
-  if (!startMin) win.once('ready-to-show', win.show);
+  if (!startMin) splash.once('ready-to-show', () => { if (!closeTimer) splash.show(); });
 };
 
 
@@ -107,10 +122,12 @@ class UIProgress { // Generic class to track updating and sent states to splash
 
   send() {
     if ((toSend === -1 && this.progress.size > 0 && this.progress.size > this.done.size) || toSend === this.st) {
-      const progress = Math.min(100, [...this.progress.values()].reduce((a, x) => a + x[0], 0) / [...this.progress.values()].reduce((a, x) => a + x[1], 0) * 100); // Clamp progress to 0-100
+      const totals = [...this.progress.values()];
+      const outOf = totals.reduce((a, x) => a + x[1], 0);
+      const progress = outOf > 0 ? Math.min(100, totals.reduce((a, x) => a + x[0], 0) / outOf * 100) : 0;
 
       sendState(this.st ? 'installing' : 'downloading', {
-        current: this.done.size + 1,
+        current: Math.min(this.total.size, this.done.size + 1),
         total: this.total.size,
         progress
       });
@@ -176,14 +193,35 @@ const initNew = async (inst) => {
 };
 
 const initOld = () => { // "Old" (not v2 / new, win32 only)
-  const on = (k, v) => moduleUpdater.events.on(k, v);
-
-  const check = () => moduleUpdater.checkForUpdates();
+  const listeners = [];
+  let retryTimer;
+  const on = (name, listener) => {
+    listeners.push([name, listener]);
+    moduleUpdater.events.on(name, listener);
+  };
+  stopLegacyUpdates = () => {
+    clearTimeout(retryTimer);
+    for (const [name, listener] of listeners) moduleUpdater.events.removeListener(name, listener);
+    stopLegacyUpdates = undefined;
+  };
 
   const downloads = new UIProgress(0), installs = new UIProgress(1);
 
   const handleFail = () => {
-    fail(check);
+    if (!stopLegacyUpdates || retryTimer) return;
+    retryTimer = fail(() => {
+      retryTimer = undefined;
+      check();
+    });
+  };
+  const check = async () => {
+    if (!stopLegacyUpdates) return;
+    try {
+      await moduleUpdater.checkForUpdates();
+    } catch (e) {
+      log('Splash', e);
+      handleFail();
+    }
   };
 
   on('checked', ({ failed, count }) => { // Finished check
@@ -228,5 +266,5 @@ const initOld = () => { // "Old" (not v2 / new, win32 only)
 const fail = (c) => {
   sendState('fail', { seconds: 10 });
 
-  setTimeout(c, 10000);
+  return setTimeout(c, 10000);
 };

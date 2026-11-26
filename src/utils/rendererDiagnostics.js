@@ -4,9 +4,14 @@
   window[armed] = true;
 
   const supported = PerformanceObserver.supportedEntryTypes ?? [];
+  const observing = new Set();
   const pending = new Map();
+  const interactions = new Map();
+  const interactionById = new Map();
+  const omittedByType = {};
   const ms = n => Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
-  let timer, omitted = 0;
+  const documentStartedAt = ms(performance.timeOrigin);
+  let timer, omitted = 0, deduplicatedInputs = 0, nextInteraction = 0;
 
   const view = () => {
     if (document.getElementById('openasar-item')) return 'settings';
@@ -22,11 +27,21 @@
   const flush = () => {
     clearTimeout(timer);
     timer = null;
-    if (!pending.size) return;
+    if (!pending.size && !deduplicatedInputs) return;
     const events = [...pending.values()].flat();
-    try { window.DiscordNative?.ipc.send('DISCORD_UPDATED_QUOTES', { openAsarDiagnostics: { events, omitted } }); } catch { }
+    try {
+      window.DiscordNative?.ipc.send('DISCORD_UPDATED_QUOTES', {
+        openAsarDiagnostics: { events, omitted, omittedByType: { ...omittedByType }, deduplicatedInputs, documentStartedAt }
+      });
+    } catch { }
+    for (const event of pending.get('renderer-input') ?? []) {
+      const state = interactionById.get(event.interaction);
+      if (state) state.sent = event;
+    }
     pending.clear();
     omitted = 0;
+    deduplicatedInputs = 0;
+    for (const key of Object.keys(omittedByType)) delete omittedByType[key];
   };
 
   const queue = (type, entry, context, timings) => {
@@ -35,13 +50,33 @@
       events = [];
       pending.set(type, events);
     }
-    events.push({ type, at: ms(performance.timeOrigin + entry.startTime), view: context, durationMs: ms(entry.duration), ...timings });
+    const event = { type, at: ms(performance.timeOrigin + entry.startTime), observedAt: ms(performance.timeOrigin + (performance.now?.() ?? entry.startTime)), view: context, durationMs: ms(entry.duration), ...timings };
+    if (type === 'renderer-input' && event.interaction) {
+      const index = events.findIndex(item => item.interaction === event.interaction);
+      if (index !== -1) {
+        deduplicatedInputs++;
+        const prior = events[index];
+        const better = event.durationMs > prior.durationMs ||
+          (event.durationMs === prior.durationMs && event.processingMs > prior.processingMs);
+        if (better) events[index] = event;
+        return;
+      }
+    }
+    events.push(event);
     if (events.length > 4) {
       events.sort((a, b) => Math.max(b.blockingMs ?? 0, b.durationMs) - Math.max(a.blockingMs ?? 0, a.durationMs));
       events.pop();
       omitted++;
+      omittedByType[type] = (omittedByType[type] ?? 0) + 1;
     }
     timer ??= setTimeout(flush, 900);
+  };
+
+  const fingerprint = text => {
+    // Identifies only an already-public asset basename which was too unusual to store as text.
+    let hash = 2166136261;
+    for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
+    return (hash >>> 0).toString(16).padStart(8, '0');
   };
 
   const scriptSource = source => {
@@ -57,7 +92,12 @@
       const url = new URL(source);
       if (url.protocol === 'https:' && (url.hostname === 'discord.com' || url.hostname.endsWith('.discord.com'))) {
         const asset = /^\/assets\/([0-9a-f]{6,48})\.js$/i.exec(url.pathname);
-        return asset ? { owner: 'discord', id: asset[1] } : { owner: 'discord' };
+        if (asset) return { owner: 'discord', id: asset[1], sourceKind: 'asset' };
+        const chunk = /^\/assets\/([a-z0-9][a-z0-9_-]{0,63}\.[0-9a-f]{8,48})\.js$/i.exec(url.pathname);
+        if (chunk) return { owner: 'discord', id: chunk[1], sourceKind: 'asset' };
+        const publicScript = /^\/assets\/([^/]{1,140}\.js)$/i.exec(url.pathname);
+        if (publicScript) return { owner: 'discord', id: 'asset-' + fingerprint(publicScript[1]), sourceKind: 'asset' };
+        return { owner: 'discord', sourceKind: url.pathname === location.pathname ? 'document' : 'other-script' };
       }
       if (url.protocol === 'http:' || url.protocol === 'https:') return { owner: 'external' };
     } catch { }
@@ -72,6 +112,7 @@
     });
     try {
       observer.observe({ type, buffered: true, ...options });
+      observing.add(type);
     } catch { }
   };
 
@@ -89,6 +130,7 @@
         scriptMs: ms(scripts.reduce((sum, script) => sum + script.duration, 0)),
         forcedLayoutMs: ms(scripts.reduce((sum, script) => sum + (script.forcedStyleAndLayoutDuration ?? 0), 0)),
         hadInput: frame.firstUIEventTimestamp > 0,
+        firstInputAt: frame.firstUIEventTimestamp > 0 ? ms(performance.timeOrigin + frame.firstUIEventTimestamp) : undefined,
         scripts: selected.map(script => ({
           ...scriptSource(script.sourceURL),
           offset: Number.isInteger(script.sourceCharPosition) && script.sourceCharPosition >= 0 ? script.sourceCharPosition : undefined,
@@ -107,11 +149,31 @@
 
   observe('event', (entry, context) => {
     if (entry.duration < 80 || !entry.interactionId) return;
+    let interaction = interactions.get(entry.interactionId);
+    if (!interaction) {
+      interaction = { id: ++nextInteraction };
+      interactions.set(entry.interactionId, interaction);
+      interactionById.set(interaction.id, interaction);
+      if (interactions.size > 256) {
+        const oldest = interactions.keys().next().value;
+        interactionById.delete(interactions.get(oldest).id);
+        interactions.delete(oldest);
+      }
+    }
     const input = entry.name.startsWith('key') ? 'keyboard' : entry.name.startsWith('pointer') || entry.name === 'click' ? 'pointer' : 'other';
     const delay = entry.processingStart - entry.startTime;
     const processing = entry.processingEnd - entry.processingStart;
+    const sent = interaction.sent;
+    if (sent && (ms(entry.duration) < sent.durationMs ||
+      (ms(entry.duration) === sent.durationMs && ms(processing) <= sent.processingMs))) {
+      deduplicatedInputs++;
+      timer ??= setTimeout(flush, 900);
+      return;
+    }
     queue('renderer-input', entry, context, {
-      input,
+      input, interaction: interaction.id,
+      processingAt: ms(performance.timeOrigin + entry.processingStart),
+      processingEndAt: ms(performance.timeOrigin + entry.processingEnd),
       inputDelayMs: ms(delay),
       processingMs: ms(processing),
       presentationMs: ms(entry.duration - delay - processing)
@@ -136,5 +198,44 @@
     });
   });
 
+  // Sample visible animation cadence around input without scheduling frames while Discord is idle.
+  const cadence = typeof requestAnimationFrame === 'function' && Boolean(document.addEventListener);
+  if (cadence) {
+    let raf, stopAt = 0, sample;
+    const sampleFrame = now => {
+      raf = undefined;
+      if (document.hidden) { sample = undefined; return; }
+      if (!sample) sample = { start: now, last: now, frameIntervals: 0, gaps32: 0, gaps50: 0, gaps80: 0, longestGapMs: 0 };
+      else {
+        const gap = now - sample.last;
+        sample.last = now;
+        sample.frameIntervals++;
+        if (gap >= 32) sample.gaps32++;
+        if (gap >= 50) sample.gaps50++;
+        if (gap >= 80) sample.gaps80++;
+        sample.longestGapMs = Math.max(sample.longestGapMs, ms(gap));
+      }
+      if (now - sample.start >= 1000 || now >= stopAt) {
+        const { start, last, ...timings } = sample;
+        if (timings.frameIntervals > 0) queue('renderer-cadence', { startTime: start, duration: last - start }, view(), timings);
+        sample = undefined;
+      }
+      if (now < stopAt) raf = requestAnimationFrame(sampleFrame);
+    };
+    const startCadence = () => {
+      if (document.hidden) return;
+      stopAt = performance.now() + 1700;
+      raf ??= requestAnimationFrame(sampleFrame);
+    };
+    document.addEventListener('pointerdown', startCadence, { passive: true, capture: true });
+    document.addEventListener('keydown', startCadence, { passive: true, capture: true });
+    window.navigation?.addEventListener('navigate', startCadence);
+    startCadence();
+  }
+
   window.addEventListener('pagehide', flush);
+  return {
+    frames: observing.has('long-animation-frame'), tasks: observing.has('longtask'),
+    input: observing.has('event'), resources: observing.has('resource'), cadence
+  };
 })();

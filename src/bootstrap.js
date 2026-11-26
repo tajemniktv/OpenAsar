@@ -30,6 +30,7 @@ const diagnostics = oaConfig.performanceDiagnostics === true
     openAsar: oaVersion, discord: buildInfo.version, electron: process.versions.electron, chromium: process.versions.chrome,
     platform: process.platform, arch: process.arch
   }) : null;
+const watchCpuDiagnostics = diagnostics ? require('./utils/rendererCpuDiagnostics')(diagnostics.recordCpu, diagnostics.mark) : null;
 const measure = (operation, work) => diagnostics ? diagnostics.measure(operation, work) : work();
 
 const formatOaVersion = () => {
@@ -68,6 +69,7 @@ const startCore = () => {
   app.on('browser-window-created', (e, bw) => { // Main window injection
     if (!bw.resizable) return;
     diagnostics?.watch(bw.webContents);
+    watchCpuDiagnostics?.(bw);
     if (oaConfig.settingsShortcut === true) {
       bw.webContents.on('before-input-event', (event, input) => {
         const modifier = process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta;
